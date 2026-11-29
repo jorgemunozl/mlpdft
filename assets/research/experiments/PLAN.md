@@ -53,7 +53,10 @@ All arms start from MACE-OMAT-medium.
     shallow-nll and probe 15 epochs (all frames). MHC and shallow-nll
     therefore get the same compute;
   - other rungs keep the number of optimizer steps, not the number of epochs,
-    so small rungs are not under-trained (set before those runs).
+    so small rungs are not under-trained. Full fine-tunes run `--epochs` 204,
+    102 and 33 at 250, 500 and 1,536 labels, so the snapshot cycles are 68, 34
+    and 11 epochs, each with one burn-in cycle (ADR-0007, revised
+    2026-11-29). The frozen-body budgets are set before those runs.
 - **Seeds:** three seed sets per arm and rung.
 
 ## Evaluation

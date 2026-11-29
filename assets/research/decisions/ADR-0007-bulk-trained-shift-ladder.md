@@ -1,12 +1,26 @@
 ---
 status: accepted
 date: 2026-11-21
-revised: 2026-11-27
+revised: 2026-11-29
 phase: 2
 owner: jorge
 supersedes: —
 superseded_by: —
 ---
+
+> **Revised 2026-11-29 (committee decisions).** The owner decided the three
+> items left open on 2026-11-27 (reasons in methods/ensemble-diversity.md §5):
+>
+> 1. The committee has three members, as the run settings already have. This
+>    matches the three snapshot members; the MHC and the shallow ensemble keep
+>    four heads, and the paper reports that mismatch.
+> 2. The baseline has no committee with re-initialised readouts. One runs, at
+>    1,000 labels, only if the baseline committee collapses on the
+>    in-distribution test set: member error correlation ≥ 0.95 or ensemble
+>    RMSE ≥ 0.99 × best member RMSE (`uq_metrics.ensemble_diversity`).
+> 3. Every rung keeps the optimiser steps of the 1,000-label node: full
+>    fine-tunes run `--epochs` 204, 102 and 33 at 250, 500 and 1,536 labels, so
+>    the snapshot cycles are 68, 34 and 11 epochs, each with one burn-in cycle.
 
 > **Revised 2026-11-27 (ensemble diversity).** The arms are unchanged. After
 > exp-02's snapshots matched its committee, the reasons were reviewed in
@@ -25,9 +39,9 @@ superseded_by: —
 >    initialisation is reported as a property of fine-tuning from one
 >    checkpoint, not corrected.
 >
-> Still open: the committee size (three members in `node.env`, four in the
-> shift-ladder plan) and an optional committee variant with each member's
-> readout re-initialised. Earlier versions are in git history.
+> Left open on 2026-11-27 and decided on 2026-11-29 (above): the committee
+> size and a committee variant with each member's readout re-initialised.
+> Earlier versions are in git history.
 
 > **Revised 2026-11-23:** the first shift was described as "bulk LiF at
 > ≈ 162 K". Its frames have larger forces than the 300 K run, so it is now

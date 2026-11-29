@@ -139,15 +139,15 @@ python3 src/mlpdft/utils/analyze_cutoff_check.py --stage-dir <stage2_cutoff> \
 ## 4. Models and evaluation (GPU, after the dataset)
 
 - **Arms:**
-  - independent fine-tuning committee (4 members);
+  - independent fine-tuning committee (3 members; ADR-0007, revised 2026-11-29);
   - snapshot ensemble;
   - frozen-body multi-head committee (4 heads);
   - frozen probe (one head).
 - **Baselines reviewers will expect:**
   - LLPR (last-layer prediction rigidity);
   - a shallow ensemble trained with a Gaussian NLL loss, DPOSE-style.
-- **Training:** bulk LiF only, at label rungs 250 / 500 / 1,000 / ~1,850. At
-  least 3 seeds per arm.
+- **Training:** bulk LiF only, at label rungs 250 / 500 / 1,000 / 1,536 (the
+  whole pool). At least 3 seeds per arm.
 - **Metrics,** on the in-distribution test set and on each shift set:
   - ranking of force error by uncertainty (Spearman, per atom and per frame);
   - calibration: miscalibration area, NLL, and coverage after conformal
