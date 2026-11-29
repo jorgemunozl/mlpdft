@@ -1,6 +1,6 @@
 ---
 status: active
-date: 2026-11-27
+date: 2026-11-29
 phase: 2
 owner: jorge
 ---
@@ -60,7 +60,7 @@ Settings are those of the baseline node (1,000 labels) in
 ### 2.1 Independent fine-tuning committee
 
 - **Construction.** Three full fine-tunes of MACE-OMAT-0 medium (seeds
-  123/124/125; the shift-ladder plan says four members), 51 epochs, each on a
+  123/124/125; three members decided on 2026-11-29, §5), 51 epochs, each on a
   block bootstrap of the training pool (block 5, on by default), last epoch kept.
 - **Diversity channels.** The bootstrap draw and the data order. Not the
   initialisation: with `foundation_filter_elements` true (MACE's default, which
@@ -135,7 +135,8 @@ frozen-body blindness.
 
 ## 3. Diversity changes with the label rung
 
-Design C trains every arm at 250, 500, 1,000 and about 1,850 labels.
+Design C trains every arm at 250, 500, 1,000 and 1,536 labels (the whole
+training pool).
 
 - **Committee.** Bootstrap members differ more when the pool is small. This is
   a legitimate epistemic effect and needs no correction, but it should be
@@ -168,7 +169,7 @@ errors to the per-set `.npz` files (key `member_err`).
 These are reported and discussed, not used as gates: no arm is dropped or
 retuned because of them.
 
-## 5. Changes adopted on 2026-11-27, and open items
+## 5. Changes adopted on 2026-11-27, and the decisions of 2026-11-29
 
 Adopted, as a code change based on the design-C run branch, recorded in the
 2026-11-27 note to [ADR-0007](../decisions/ADR-0007-bulk-trained-shift-ladder.md):
@@ -182,15 +183,27 @@ Adopted, as a code change based on the design-C run branch, recorded in the
    12 h projection has to be redone.
 2. **Member errors and diagnostics.** As in §4.
 
-Open, for the owner to decide:
+Decided by the owner on 2026-11-29, recorded in the 2026-11-29 note to ADR-0007:
 
-- **Committee size.** The node runs three members; the shift-ladder plan says
-  four. Four costs one more 51-epoch fine-tune per seed set.
-- **A more diverse committee variant**, with each member's readout
-  re-initialised from its own seed. It would answer the reviewer question "was
-  the committee handicapped?", at the cost of one extra committee per rung.
-- **Steps per cycle across rungs.** The value of `--snapshot-cycle-epochs` for
-  each rung, chosen so the steps per cycle match the 1,000-label node.
+- **Committee size: three members.** This matches the three snapshot members,
+  so the committee-versus-snapshot comparison stays matched, and the review's
+  §13.2 argues that the correlation between members limits a committee more
+  than their number does. The MHC and the shallow ensemble keep four heads, so
+  their comparisons with the committee are not matched on member count; the
+  paper reports that. Four members would have cost one more 51-epoch fine-tune
+  per seed set.
+- **No more diverse committee in the baseline.** A committee whose members'
+  readouts are re-initialised from their own seeds runs once, at 1,000 labels,
+  only if the baseline committee collapses on the in-distribution test set:
+  `error_correlation` ≥ 0.95 or `mean_gain` ≥ 0.99. The runner has no option
+  for it yet; it is written only if the trigger fires. It would answer the
+  reviewer question "was the committee handicapped?".
+- **Optimiser steps per cycle fixed across rungs.** Each rung keeps the
+  optimiser steps of the 1,000-label node by scaling the fine-tune budget:
+  `--epochs` 204 at 250 labels, 102 at 500 and 33 at 1,536. The snapshot cycle
+  (`--epochs` // 3) follows as 68, 34 and 11 epochs, each run with one burn-in
+  cycle. `--snapshot-cycle-epochs` is needed only if a rung departs from this
+  rule.
 
 ## Sources
 
