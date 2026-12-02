@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-27
 phase: 2
 owner: jorge
@@ -8,6 +8,11 @@ superseded_by: —
 ---
 
 # ADR-0009: Fix the decision rules of design C before any result
+
+> **Accepted 2026-12-02**, before any design-C number exists. The acceptance
+> fills in the two parts that were pending: the convergence check of rule 1
+> (checklist item 5) and the secondary metrics of rule 12 (checklist item 8:
+> energies, risk-coverage and the leakage trend).
 
 ## Context
 
@@ -57,7 +62,25 @@ it touches is then labelled exploratory.
 1. **Run validity.** A run enters any comparison only if:
    - the restored model is the last epoch of its fixed budget, checked in the
      log;
-   - it passes the convergence check (to be fixed with checklist item 5);
+   - it passes the convergence check (`src/mlpdft/convergence_check.py`,
+     run on the pod after each arm group):
+     - *screen*: with E epochs and q = ⌊E/4⌋ (at least 1), the mean
+       training loss of the third quarter may exceed that of the last
+       quarter by at most 10 % (for the shallow ensemble, its NLL may fall by
+       at most 0.05 nats per force component); the snapshot run is screened
+       on its last cycle;
+     - *snapshot members*: on the in-distribution reference set, the last
+       member's force RMSE may be at most 5 % below the previous member's;
+       otherwise the run is repeated with one more burn-in cycle;
+     - *control*: an arm that fails the screen is retrained once per rung, in
+       seed set 1, with twice the epochs (for the committee, its first
+       member only). It fails only if the control's force RMSE on the
+       in-distribution reference set is more than 5 % lower; the doubled
+       budget then replaces the original for that arm and rung in every seed
+       set, and the paper reports it. A training loss can fall because the
+       model memorises its frames, so the screen alone never fails a run.
+       exp-02's committee members fell 11–44 % over their last quarter, so
+       the committee is expected to need the control;
    - no member, head or σ is non-finite, and no two members predict identical
      forces;
    - calibration constants come only from the calibration set, and no test or
@@ -118,6 +141,24 @@ it touches is then labelled exploratory.
 11. **Negative results.** If no arm separates from the committee in the
     primary family, the paper reports that. No new sweep, recipe change or
     tuning on the test or shift sets follows from it.
+12. **Secondary metrics.** Reported for every arm and set with unadjusted
+    intervals, labelled exploratory, and never given a verdict:
+    - *energies*, per atom: the bias (mean error), the raw RMSE and the
+      RMSE after removing the set's mean error, plus, for arms with an
+      energy uncertainty (ensembles and LLPR), the Spearman ρ between the
+      frame's |centred error| and its σ. The bias carries the difference of
+      energy references (the zero-shot model's isolated-atom energies are not
+      those of the QE pseudopotentials, and LiF-only training cannot separate
+      the Li and F references), so it is not compared between sets. The
+      centred RMSE fits one constant per set for every arm alike, so it does
+      not favour the zero-shot model (2026-11-25 review, finding 14);
+    - *risk-coverage*: the force RMSE of the 50, 80, 90 and 100 % of frames
+      with the lowest σ, as the root of the atom-weighted mean square
+      (finding 13), with the oracle that keeps the lowest-error frames;
+    - *leakage trend*: on single-trajectory sets, the force RMSE of each time
+      block and the ratio of the last block to the first, for every arm
+      including zero-shot (finding 3: fine-tuned error rising while
+      zero-shot stays flat signals leakage from the training trajectory).
 
 ### Inference
 
@@ -175,7 +216,6 @@ cell term.
 
 - The retrospective active-learning loop (charter question 3). It gets its own
   pre-registration in `experiments/exp-04-active-learning/` before it runs.
-- Energy metrics, pending checklist item 8.
 - Ensemble-diversity diagnostics. They are reported and discussed, not used as
   gates (ADR-0007, revision of 2026-11-27, on the design-C branch).
 
@@ -197,8 +237,8 @@ cell term.
 - The paper's claims are limited to the primary family and the rules above;
   any other pattern is exploratory.
 - The verdicts need a post-processing step across the seed-set runs, since
-  each run holds one seed set: `src/mlpdft/uq_inference.py`, on branch
-  `feat/design-c-inference` (a child of the design-C run branch). It covers
+  each run holds one seed set: `src/mlpdft/uq_inference.py`, on the design-C
+  run branch since 2026-12-02. It covers
   rules 2–5, 7, 9 and 10; cost (rule 6) and label-rung trends (rule 8) are
   computed separately.
 - The cost of being wrong in the other direction is small: a rule that turns

@@ -56,8 +56,35 @@ All arms start from MACE-OMAT-medium.
     so small rungs are not under-trained. Full fine-tunes run `--epochs` 204,
     102 and 33 at 250, 500 and 1,536 labels, so the snapshot cycles are 68, 34
     and 11 epochs, each with one burn-in cycle (ADR-0007, revised
-    2026-11-29). The frozen-body budgets are set before those runs.
-- **Seeds:** three seed sets per arm and rung.
+    2026-11-29). Frozen-body arms run MHC 240, 120 and 39 epochs and
+    shallow-nll and probe 60, 30 and 10 (ADR-0007, revised 2026-12-02);
+  - every model passes the convergence check of ADR-0009 rule 1, which the
+    runner applies after each arm group (`convergence.json`). An arm that
+    fails its screen gets one control run with twice the epochs.
+- **Seeds:** three seed sets, 123/124/125, 223/224/225 and 323/324/325. The
+  committee uses all three seeds of its set; every other arm uses the first.
+  The MHC head split and the LLPR frame subset follow the first seed, so each
+  set redraws them (ADR-0007, revised 2026-12-02).
+
+### Settings of the 12 nodes
+
+Each node changes only `LABELS`, `SEEDS` and the epoch options of
+`EXTRA_ARGS` in `configs/shift_ladder/node.env`; everything else is as in the
+baseline.
+
+| Rung (`LABELS`) | `--epochs` (snapshot cycle) | `--mhc-epochs` | `--shallow-epochs`, `--probe-epochs` |
+|---:|---:|---:|---:|
+| 250 | 204 (68) | 240 | 60 |
+| 500 | 102 (34) | 120 | 30 |
+| 1,000 (baseline) | 51 (17) | 60 | 15 |
+| 1,536 | 33 (11) | 39 | 10 |
+
+Each rung runs once per seed set: `SEEDS=123,124,125`, `223,224,225` and
+`323,324,325`. At batch 16, with MACE dropping the last partial batch, every
+budget gives 3,060–3,170 optimiser steps per full fine-tune (no replay data),
+3,600–3,740 for the MHC, whose four heads share their batches (900–940 per
+head), and 900–960 for the probe and the shallow ensemble. The 1,000-label
+node with seed set 1 is the baseline.
 
 ## Evaluation
 
@@ -72,7 +99,8 @@ All arms start from MACE-OMAT-medium.
 | Ranking within each set | Spearman of error vs σ, per frame and per atom |
 | Calibration in distribution and under shift | NLL, miscalibration area, 1σ/2σ coverage, raw and after α fitted on the calibration replicas; split-conformal 90 % coverage |
 | Does σ flag the shift? | AUROC of per-frame σ, in-distribution test vs each shift set |
-| Leakage from single-trajectory splits | the same metrics on `test_timeblock` vs the test replicas |
+| Leakage from single-trajectory splits | the same metrics on `test_timeblock` vs the test replicas; force RMSE per time block of each single-trajectory set (secondary) |
+| Secondary (ADR-0009 rule 12) | energy bias, raw and centred energy RMSE, energy ranking; risk–coverage of force RMSE |
 | Cost | GPU-hours per arm, rung and seed set |
 
 Ensembles differ in size (3 members, 3 snapshots, 4 heads), which the

@@ -1,6 +1,6 @@
 ---
 status: active
-date: 2026-11-29
+date: 2026-12-02
 phase: 2
 owner: jorge
 ---
@@ -204,6 +204,21 @@ Decided by the owner on 2026-11-29, recorded in the 2026-11-29 note to ADR-0007:
   (`--epochs` // 3) follows as 68, 34 and 11 epochs, each run with one burn-in
   cycle. `--snapshot-cycle-epochs` is needed only if a rung departs from this
   rule.
+
+Recorded on 2026-12-02, in the 2026-12-02 note to ADR-0007 and in ADR-0009:
+
+- **Seed sets 123/124/125, 223/224/225 and 323/324/325.** Disjoint sets, so
+  no committee member or bootstrap draw repeats across replicates. The MHC
+  head split and the LLPR frame subset now follow the first seed of the set,
+  so the seed sets measure the MHC's split-to-split variation too.
+- **Frozen-body budgets at the other rungs.** MHC 240, 120 and 39 epochs and
+  shallow-nll and probe 60, 30 and 10 at 250, 500 and 1,536 labels, the same
+  steps per head as at 1,000 labels. The MHC split stays disjoint at every
+  rung, so at 250 labels each head trains on about 62 frames.
+- **Is the burn-in enough?** ADR-0009 rule 1 now tests it on held-out
+  frames: the last snapshot member's force RMSE may be at most 5 % below the
+  previous member's, otherwise the run gets one more burn-in cycle
+  (`src/mlpdft/convergence_check.py`).
 
 ## Sources
 

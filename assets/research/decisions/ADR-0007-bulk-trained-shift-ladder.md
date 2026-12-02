@@ -1,12 +1,33 @@
 ---
 status: accepted
 date: 2026-11-21
-revised: 2026-11-29
+revised: 2026-12-02
 phase: 2
 owner: jorge
 supersedes: —
 superseded_by: —
 ---
+
+> **Revised 2026-12-02 (seed sets and the other rungs).** Recorded before any
+> design-C result:
+>
+> 1. The three seed sets are 123/124/125, 223/224/225 and 323/324/325. No seed
+>    is shared between sets, so no committee member, bootstrap draw or head
+>    initialisation repeats across replicates. The values are otherwise
+>    arbitrary: numpy and torch hash the seed, so nearby seeds give unrelated
+>    streams.
+> 2. Each seed set also redraws the MHC head split and the LLPR
+>    training-frame subset: `uq_compare --split-seed` now defaults to the first
+>    seed of the set instead of a fixed 20251027.
+> 3. The frozen-body arms keep their ≈ 940 optimiser steps per head at every
+>    rung: MHC 240, 120 and 39 epochs at 250, 500 and 1,536 labels; the
+>    shallow ensemble and the probe 60, 30 and 10.
+> 4. The MHC split stays disjoint at every rung, so the arm is the same along
+>    the label curve. At 250 labels each head has about 62 frames, and the
+>    runner's warning that an overlapping split suits that size is expected.
+>
+> The settings of all 12 nodes are tabulated in
+> [experiments/PLAN.md](../experiments/PLAN.md).
 
 > **Revised 2026-11-29 (committee decisions).** The owner decided the three
 > items left open on 2026-11-27 (reasons in methods/ensemble-diversity.md §5):
