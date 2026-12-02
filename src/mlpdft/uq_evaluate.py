@@ -25,6 +25,9 @@ and set it saves per-atom errors and uncertainties, then computes
 * energies come from the same forward pass: each frame's per-atom energy error
   (and, for ensembles and LLPR, its uncertainty) is saved and summarised by
   ``uq_metrics.energy_summary``; these are secondary metrics (ADR-0009);
+* a set holding an element a model was not trained on (fine-tuned models keep
+  only the training pool's Li and F, so the boron sets) is skipped for that
+  arm and recorded as such; the zero-shot model covers every element;
 * bootstrap blocks are replicas (``run``) when a set has several runs,
   otherwise time blocks of ``--block-steps`` SCF steps.
 
@@ -53,6 +56,21 @@ from mlpdft import timing, uq_metrics
 FORCES_KEY = "REF_forces"
 ENERGY_KEY = "REF_energy"
 BATCH_SIZE = 16  # frames per forward pass when evaluating a model
+
+
+class UnsupportedElements(ValueError):
+    """A set holds elements that a model has no embedding for."""
+
+    def __init__(self, missing):
+        self.missing = sorted(int(z) for z in missing)
+        super().__init__(f"elements {self.missing} are not in the model")
+
+
+def check_elements(model, frames: list) -> None:
+    known = {int(z) for z in model.atomic_numbers}
+    present = {int(z) for atoms in frames for z in atoms.numbers}
+    if present - known:
+        raise UnsupportedElements(present - known)
 
 
 _MODELS: dict[tuple, object] = {}  # a few loaded models, reused across the sets of an arm
@@ -111,6 +129,7 @@ def ensemble_predictions(members: list[dict], run_dir: Path, frames: list, devic
     forces, energies = [], []
     for member in members:
         model = _model(run_dir / member["model_path"], device, dtype)
+        check_elements(model, frames)
         name, index = resolve_head(model, member.get("head"))
         key = (tuple(int(z) for z in model.atomic_numbers), float(model.r_max), tuple(model_heads(model)))
         if key not in graphs:  # the head index is set per batch, so heads share graphs
@@ -135,6 +154,7 @@ def llpr_forces_and_sigma(spec: dict, run_dir: Path, frames: list, device: str,
     """Model forces, LLPR force sigmas, and frame energies with their LLPR sigma, from one pass."""
     from mlpdft.llpr import predict as llpr_predict
 
+    check_elements(_model(run_dir / spec["model_path"], device, dtype), frames)
     results = llpr_predict(run_dir / spec["model_path"], spec.get("head"),
                            run_dir / spec["covariance"], frames, device=device, dtype=dtype)
     energy = {"energy": np.array([float(r["energy"]) for r in results]),
@@ -248,9 +268,17 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
         preds = {}
         diversity = {}
         energies = {}
+        skipped = {}
         for name, fr in frames.items():
             ref = np.concatenate([a.arrays[FORCES_KEY] for a in fr])
-            out = predictor(arm, Path(arm.get("_base", run_dir)), fr, device, dtype)
+            try:
+                out = predictor(arm, Path(arm.get("_base", run_dir)), fr, device, dtype)
+            except UnsupportedElements as exc:
+                skipped[name] = exc.missing
+                done += 1
+                if progress:
+                    orx_report({"step": done})
+                continue
             mean, sigma = out[0], out[1]
             members = out[2] if len(out) > 2 else None
             energy = out[3] if len(out) > 3 else None
@@ -281,7 +309,7 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
             (out_dir / arm_name).mkdir(parents=True, exist_ok=True)
             np.savez_compressed(out_dir / arm_name / f"{name}.npz", **arrays)
         alpha = q = None
-        if calibration is not None and preds[calibration][1] is not None:
+        if calibration in preds and preds[calibration][1] is not None:
             e_cal, s_cal, _ = preds[calibration]
             alpha = uq_metrics.nll_scale(e_cal, s_cal)
             q = uq_metrics.conformal_multiplier(e_cal, s_cal, target)
@@ -299,7 +327,7 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
             else:
                 row = summaries[name]
                 row["risk_coverage"] = uq_metrics.risk_coverage(err, sigma, frame)
-                if id_test is not None and name != id_test:
+                if id_test in preds and name != id_test:
                     e_id, s_id, f_id = preds[id_test]
                     row["shift_auroc_vs_id"] = uq_metrics.shift_auroc(s_id, f_id, sigma, frame)
                     row["shift_growth"] = uq_metrics.shift_growth(err, sigma, e_id, s_id)
@@ -326,6 +354,9 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
                     if "rho_frame" in m:
                         signals[f"rho_frame_{key}"] = m["rho_frame"]
                     orx_report({"m": signals})
+        for name, missing in skipped.items():
+            arm_report["sets"][name] = {"skipped": f"elements {missing} are not in the model",
+                                        "role": eval_sets[name]["role"]}
         report["arms"][arm_name] = arm_report
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "metrics.json").write_text(json.dumps(report, indent=2))
@@ -337,6 +368,9 @@ def print_summary(report: dict) -> None:
           f"{report['id_reference_set']} ({report['id_reference_note']})")
     for arm, ar in report["arms"].items():
         for name, row in ar["sets"].items():
+            if "skipped" in row:
+                print(f"{arm:20s} {name:16s} skipped: {row['skipped']}")
+                continue
             p = row.get("point", row)
             line = f"{arm:20s} {name:16s} force RMSE {1000 * p['force_rmse']:6.1f} meV/A"
             if "spearman_frame" in p:

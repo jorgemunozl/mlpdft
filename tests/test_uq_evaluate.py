@@ -170,6 +170,51 @@ class EvaluatorPartsTest(unittest.TestCase):
         parallel = uq_evaluate._summaries(tasks, workers=2)
         self.assertEqual(json.dumps(serial, sort_keys=True), json.dumps(parallel, sort_keys=True))
 
+    def test_sets_with_unknown_elements_raise_and_are_skipped(self):
+        import torch
+
+        from toy_mace import lif_frames, toy_model
+
+        boron = lif_frames(2, seed=3)[0].copy()
+        boron.numbers[0] = 5
+        with tempfile.TemporaryDirectory() as tmp:
+            torch.save(toy_model(heads=("h0",)), Path(tmp) / "toy.model")
+            member = {"model_path": "toy.model", "head": "h0"}
+            with self.assertRaises(uq_evaluate.UnsupportedElements) as caught:
+                uq_evaluate.ensemble_predictions([member], Path(tmp), [boron], "cpu", "float64")
+            self.assertEqual(caught.exception.missing, [5])
+
+        rng = np.random.default_rng(5)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data, run = tmp / "data", tmp / "run"
+            data.mkdir()
+            run.mkdir()
+            sets = {"test_replicas": ("test", frames(30, ["r1", "r2"], rng)),
+                    "far_boron": ("shift_far", frames(30, ["s"], rng))}
+            manifest = {"sets": {}}
+            for name, (role, fr) in sets.items():
+                write(data / f"{name}.extxyz", fr, format="extxyz")
+                manifest["sets"][name] = {"role": role}
+            (data / "manifest.json").write_text(json.dumps(manifest))
+            member = {"name": "m", "model_path": "x", "head": None}
+            (run / "arms_manifest.json").write_text(json.dumps({"ens": {"kind": "ensemble", "members": [member] * 3}}))
+
+            def mock(arm, run_dir, fr, device, dtype):
+                if fr[0].info["run"] == "s":
+                    raise uq_evaluate.UnsupportedElements({5})
+                ref = np.concatenate([a.arrays["REF_forces"] for a in fr])
+                members = np.stack([ref + rng.normal(0.0, 0.1, size=ref.shape) for _ in range(3)])
+                return members.mean(axis=0), members.std(axis=0, ddof=1), members
+
+            report = uq_evaluate.evaluate(run, data, device="cpu", dtype="float64", block_steps=100,
+                                          n_boot=10, target=0.9, predictor=mock, zero_shot=False)
+            rows = report["arms"]["ens"]["sets"]
+            self.assertIn("[5]", rows["far_boron"]["skipped"])
+            self.assertIn("point", rows["test_replicas"])
+            self.assertFalse((run / "evaluation" / "ens" / "far_boron.npz").exists())
+            uq_evaluate.print_summary(report)
+
     def test_zero_shot_is_added_only_when_requested(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
