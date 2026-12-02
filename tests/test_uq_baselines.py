@@ -440,5 +440,17 @@ class EndValidationModeTest(unittest.TestCase):
         self.assertGreaterEqual(record["seconds"], 0.0)
 
 
+
+class SeedResolutionTests(unittest.TestCase):
+    def test_split_seed_follows_the_seed_set_unless_given(self):
+        import mlpdft.uq_compare as uc
+
+        options = argparse.Namespace(seeds="223,224,225", split_seed=None)
+        uc.resolve_seeds(options)
+        self.assertEqual((options.seeds, options.split_seed), ([223, 224, 225], 223))
+        options = argparse.Namespace(seeds="123,124,125", split_seed=20251027)
+        uc.resolve_seeds(options)
+        self.assertEqual(options.split_seed, 20251027)
+
 if __name__ == "__main__":
     unittest.main()

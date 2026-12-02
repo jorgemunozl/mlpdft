@@ -675,8 +675,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--split-seed",
         type=int,
-        default=20251027,
-        help="Seed for the MHC head split",
+        default=None,
+        help=(
+            "Seed for the MHC head split and the LLPR training-frame subset. "
+            "Default: the first of --seeds, so each seed set redraws them "
+            "(ADR-0007, revised 2026-12-02)"
+        ),
     )
     parser.add_argument(
         "--smoke-test",
@@ -757,6 +761,13 @@ def parse_arms(value: str | None, smoke_test: bool = False) -> tuple[str, ...]:
     if not arms:
         raise ValueError("--arms must list at least one arm")
     return arms
+
+
+def resolve_seeds(options: argparse.Namespace) -> None:
+    """Parse ``--seeds`` and default ``--split-seed`` to the first seed of the set."""
+    options.seeds = parse_seeds(options.seeds)
+    if options.split_seed is None:
+        options.split_seed = options.seeds[0]
 
 
 def parse_seeds(value: str) -> list[int]:
@@ -2385,7 +2396,7 @@ def _write_arms_manifest(
 
 def main() -> None:
     options = parse_args()
-    options.seeds = parse_seeds(options.seeds)
+    resolve_seeds(options)
     try:
         arms = parse_arms(options.arms, smoke_test=options.smoke_test)
     except ValueError as exc:
