@@ -159,6 +159,9 @@ for group in "${groups[@]}"; do
     failed+=("$group (exit $status)")
   fi
   if [[ -d "$root/train/$gid" ]]; then
+    # ADR-0009 rule 1: convergence screen from the training logs (never fails the run)
+    "$py" -m mlpdft.convergence_check --run-dir "$root/train/$gid" \
+      --json "$root/train/$gid/convergence.json" || printf 'convergence check of %s did not run\n' "$gid"
     upload "$root/train/$gid" "$run_id/$gid" || printf 'upload of %s failed; retried at the end\n' "$gid"
   fi
   done_groups=$((done_groups + 1))
