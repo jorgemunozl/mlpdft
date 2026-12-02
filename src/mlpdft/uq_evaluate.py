@@ -19,6 +19,12 @@ and set it saves per-atom errors and uncertainties, then computes
   ``uq_metrics.ensemble_diversity`` is reported per set; for every arm with an
   uncertainty, ``uq_metrics.shift_growth`` compares each set with the
   in-distribution test set (``assets/research/methods/ensemble-diversity.md``);
+* every set also gets a risk-coverage summary (force RMSE after rejecting the
+  most uncertain frames), and single-trajectory sets the force RMSE of each
+  time block (the leakage trend of the 2026-11-25 review);
+* energies come from the same forward pass: each frame's per-atom energy error
+  (and, for ensembles and LLPR, its uncertainty) is saved and summarised by
+  ``uq_metrics.energy_summary``; these are secondary metrics (ADR-0009);
 * bootstrap blocks are replicas (``run``) when a set has several runs,
   otherwise time blocks of ``--block-steps`` SCF steps.
 
@@ -45,6 +51,7 @@ from ase.io import read
 from mlpdft import timing, uq_metrics
 
 FORCES_KEY = "REF_forces"
+ENERGY_KEY = "REF_energy"
 BATCH_SIZE = 16  # frames per forward pass when evaluating a model
 
 
@@ -67,22 +74,30 @@ def _model(path: Path, device: str, dtype: str):
     return _MODELS[key]
 
 
-def _forces(model, data: list, head_index: int, device: str, batch_size: int) -> np.ndarray:
+def _forces_and_energies(model, data: list, head_index: int, device: str,
+                         batch_size: int) -> tuple[np.ndarray, np.ndarray]:
     from mlpdft.mace_batches import collate, with_head
 
-    out = []
+    forces, energies = [], []
     with timing.timed({"kind": "eval_member", "frames": len(data),
                        "atoms": int(sum(int(d.num_nodes) for d in data))}):
         for start in range(0, len(data), batch_size):
             batch = with_head(collate(data[start:start + batch_size], device), head_index)
             prediction = model(batch, training=False, compute_force=True)
-            out.append(prediction["forces"].detach().cpu().numpy())
-    return np.concatenate(out).astype(float)
+            forces.append(prediction["forces"].detach().cpu().numpy())
+            energies.append(prediction["energy"].detach().cpu().numpy().reshape(-1))
+    return np.concatenate(forces).astype(float), np.concatenate(energies).astype(float)
 
 
 def ensemble_forces(members: list[dict], run_dir: Path, frames: list, device: str, dtype: str,
                     batch_size: int | None = None) -> np.ndarray:
-    """Forces of every member on every frame, shape (members, atoms, 3).
+    """Forces of every member on every frame, shape (members, atoms, 3)."""
+    return ensemble_predictions(members, run_dir, frames, device, dtype, batch_size)[0]
+
+
+def ensemble_predictions(members: list[dict], run_dir: Path, frames: list, device: str, dtype: str,
+                         batch_size: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Forces, shape (members, atoms, 3), and total energies, shape (members, frames), of every member.
 
     Builds the same graphs as ``MACECalculator`` (``mlpdft.mace_batches``),
     once per model architecture rather than once per member, evaluates
@@ -93,7 +108,7 @@ def ensemble_forces(members: list[dict], run_dir: Path, frames: list, device: st
 
     batch_size = batch_size or BATCH_SIZE
     graphs: dict[tuple, list] = {}
-    out = []
+    forces, energies = [], []
     for member in members:
         model = _model(run_dir / member["model_path"], device, dtype)
         name, index = resolve_head(model, member.get("head"))
@@ -102,8 +117,10 @@ def ensemble_forces(members: list[dict], run_dir: Path, frames: list, device: st
             with timing.timed({"kind": "eval_graphs", "frames": len(frames),
                                "atoms": int(sum(len(a) for a in frames))}):
                 graphs[key] = frames_to_data(model, frames, name)
-        out.append(_forces(model, graphs[key], index, device, batch_size))
-    return np.stack(out)
+        f, e = _forces_and_energies(model, graphs[key], index, device, batch_size)
+        forces.append(f)
+        energies.append(e)
+    return np.stack(forces), np.stack(energies)
 
 
 def member_forces(model_path: Path, head: str | None, frames: list, device: str, dtype: str,
@@ -114,28 +131,36 @@ def member_forces(model_path: Path, head: str | None, frames: list, device: str,
 
 
 def llpr_forces_and_sigma(spec: dict, run_dir: Path, frames: list, device: str,
-                          dtype: str) -> tuple[np.ndarray, np.ndarray]:
-    """Model forces and LLPR force sigmas from one pass over the frames."""
+                          dtype: str) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Model forces, LLPR force sigmas, and frame energies with their LLPR sigma, from one pass."""
     from mlpdft.llpr import predict as llpr_predict
 
     results = llpr_predict(run_dir / spec["model_path"], spec.get("head"),
                            run_dir / spec["covariance"], frames, device=device, dtype=dtype)
+    energy = {"energy": np.array([float(r["energy"]) for r in results]),
+              "sigma": np.array([float(r["energy_sigma"]) for r in results]), "members": None}
     return (np.concatenate([r["forces"] for r in results]),
-            np.concatenate([r["force_sigma"] for r in results]))
+            np.concatenate([r["force_sigma"] for r in results]), energy)
 
 
 def predict(arm: dict, run_dir: Path, frames: list, device: str, dtype: str) -> tuple:
     """Mean forces and their uncertainty (None for a single model without UQ).
 
-    An ensemble also returns every member's forces, shape (members, atoms, 3),
-    as a third element. A custom ``predictor`` may return only the first two.
+    Returns ``(mean, sigma, members, energy)``. ``members`` holds every
+    member's forces, shape (members, atoms, 3), for an ensemble and is None
+    otherwise. ``energy`` holds the per-frame total energy (``energy``, eV), its
+    uncertainty (``sigma``, None without UQ) and each member's energies
+    (``members``, shape (members, frames), ensembles only). A custom
+    ``predictor`` may return only the first two or three elements.
     """
     if arm["kind"] == "llpr":
-        return llpr_forces_and_sigma(arm, run_dir, frames, device, dtype)
-    members = ensemble_forces(arm["members"], run_dir, frames, device, dtype)
+        forces, sigma, energy = llpr_forces_and_sigma(arm, run_dir, frames, device, dtype)
+        return forces, sigma, None, energy
+    members, energies = ensemble_predictions(arm["members"], run_dir, frames, device, dtype)
     if len(members) == 1:
-        return members[0], None
-    return members.mean(axis=0), members.std(axis=0, ddof=1), members
+        return members[0], None, None, {"energy": energies[0], "sigma": None, "members": None}
+    energy = {"energy": energies.mean(axis=0), "sigma": energies.std(axis=0, ddof=1), "members": energies}
+    return members.mean(axis=0), members.std(axis=0, ddof=1), members, energy
 
 
 def blocks_for(frames: list, block_steps: int) -> tuple[np.ndarray, str]:
@@ -222,11 +247,13 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
     for arm_name, arm in arms.items():
         preds = {}
         diversity = {}
+        energies = {}
         for name, fr in frames.items():
             ref = np.concatenate([a.arrays[FORCES_KEY] for a in fr])
             out = predictor(arm, Path(arm.get("_base", run_dir)), fr, device, dtype)
             mean, sigma = out[0], out[1]
             members = out[2] if len(out) > 2 else None
+            energy = out[3] if len(out) > 3 else None
             done += 1
             if progress:
                 orx_report({"step": done})
@@ -240,6 +267,17 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
                 member_err = members - ref[None]
                 arrays["member_err"] = member_err.astype(np.float32)
                 diversity[name] = uq_metrics.ensemble_diversity(member_err)
+            ref_energy = np.array([float(a.info.get(ENERGY_KEY, np.nan)) for a in fr])
+            if energy is not None and np.all(np.isfinite(ref_energy)):
+                n_atoms = np.array([len(a) for a in fr], dtype=float)
+                e_err = (np.asarray(energy["energy"]) - ref_energy) / n_atoms
+                e_sigma = None if energy.get("sigma") is None else np.asarray(energy["sigma"]) / n_atoms
+                arrays["energy_err"] = e_err
+                if e_sigma is not None:
+                    arrays["energy_sigma"] = e_sigma
+                if energy.get("members") is not None:
+                    arrays["member_energy_err"] = (np.asarray(energy["members"]) - ref_energy[None]) / n_atoms[None]
+                energies[name] = uq_metrics.energy_summary(e_err, e_sigma)
             (out_dir / arm_name).mkdir(parents=True, exist_ok=True)
             np.savez_compressed(out_dir / arm_name / f"{name}.npz", **arrays)
         alpha = q = None
@@ -260,12 +298,17 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
                        "note": "single model: accuracy only"}
             else:
                 row = summaries[name]
+                row["risk_coverage"] = uq_metrics.risk_coverage(err, sigma, frame)
                 if id_test is not None and name != id_test:
                     e_id, s_id, f_id = preds[id_test]
                     row["shift_auroc_vs_id"] = uq_metrics.shift_auroc(s_id, f_id, sigma, frame)
                     row["shift_growth"] = uq_metrics.shift_growth(err, sigma, e_id, s_id)
                 if name in diversity:
                     row["diversity"] = diversity[name]
+            if blocks[name][1].startswith("time blocks"):  # one trajectory: the leakage trend
+                row["block_rmse"] = uq_metrics.block_rmse(err, frame, blocks[name][0])
+            if name in energies:
+                row["energy"] = energies[name]
             row.update({"role": eval_sets[name]["role"], "blocks": blocks[name][1]})
             arm_report["sets"][name] = row
             if report_orx:
@@ -303,6 +346,8 @@ def print_summary(report: dict) -> None:
             if "diversity" in row:
                 d = row["diversity"]
                 line += f"  err-corr {d['error_correlation']:.2f}  mean/best {d['mean_gain']:.2f}"
+            if "energy" in row:
+                line += f"  E RMSE (centred) {1000 * row['energy']['energy_rmse_centred']:.2f} meV/atom"
             print(line)
 
 

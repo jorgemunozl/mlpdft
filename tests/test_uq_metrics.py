@@ -127,5 +127,46 @@ class DiversityTests(unittest.TestCase):
         self.assertAlmostEqual(g["common_mode_index"], 0.5)
 
 
+
+class RiskEnergyTrendTests(unittest.TestCase):
+    def test_risk_coverage_is_an_rmse_and_brackets_oracle_and_random(self):
+        rng = np.random.default_rng(3)
+        sizes = [2 + (i % 3) for i in range(40)]  # unequal frame sizes
+        frame = np.repeat(np.arange(40), sizes)
+        sigma = np.repeat(np.linspace(0.05, 0.5, 40), sizes)[:, None] * np.ones(3)
+        err = rng.normal(size=sigma.shape) * sigma
+        rc = m.risk_coverage(err, sigma, frame)
+        self.assertEqual(rc["fractions"][-1], 1.0)
+        self.assertAlmostEqual(rc["rmse"][-1], float(np.sqrt(np.mean(err ** 2))))  # root of the weighted mean square
+        self.assertAlmostEqual(rc["random_rmse"], rc["rmse"][-1])
+        # equal frame sizes (as in every design-C set): the oracle is a lower bound
+        frame = np.repeat(np.arange(40), 4)
+        sigma = np.repeat(np.linspace(0.05, 0.5, 40), 4)[:, None] * np.ones(3)
+        err = rng.normal(size=sigma.shape) * sigma
+        rc = m.risk_coverage(err, sigma, frame)
+        for kept, oracle in zip(rc["rmse"], rc["oracle_rmse"]):
+            self.assertGreaterEqual(kept + 1e-12, oracle)
+        self.assertLess(rc["rmse"][0], 0.7 * rc["random_rmse"])  # an informative sigma helps
+
+    def test_block_rmse_shows_a_rising_trend(self):
+        frame = np.repeat(np.arange(30), 4)
+        block = np.arange(30) // 10
+        err = np.ones((120, 3)) * np.repeat(1.0 + 0.5 * block, 4)[:, None]
+        trend = m.block_rmse(err, frame, block)
+        self.assertEqual(trend["blocks"], [0, 1, 2])
+        np.testing.assert_allclose(trend["rmse"], [1.0, 1.5, 2.0])
+        self.assertAlmostEqual(trend["last_over_first"], 2.0)
+
+    def test_energy_summary_separates_bias_from_spread(self):
+        rng = np.random.default_rng(4)
+        sigma = np.linspace(0.001, 0.01, 200)
+        err = 0.5 + rng.normal(size=200) * sigma  # a reference offset of 0.5 eV/atom
+        out = m.energy_summary(err, sigma)
+        self.assertAlmostEqual(out["energy_bias"], 0.5, delta=0.002)
+        self.assertGreater(out["energy_rmse"], 0.49)
+        self.assertLess(out["energy_rmse_centred"], 0.01)
+        self.assertGreater(out["energy_spearman"], 0.3)
+        self.assertNotIn("energy_spearman", m.energy_summary(err))
+
 if __name__ == "__main__":
     unittest.main()

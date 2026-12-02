@@ -223,3 +223,81 @@ def shift_growth(err: np.ndarray, sigma: np.ndarray, err_id: np.ndarray, sigma_i
     error_growth = float(np.sqrt(np.mean(err ** 2)) / np.sqrt(np.mean(err_id ** 2)))
     return {"sigma_growth": sigma_growth, "error_growth": error_growth,
             "common_mode_index": sigma_growth / error_growth}
+
+
+RISK_COVERAGE_FRACTIONS = (0.5, 0.8, 0.9, 1.0)
+
+
+def risk_coverage(err: np.ndarray, sigma: np.ndarray, frame: np.ndarray,
+                  fractions: tuple[float, ...] = RISK_COVERAGE_FRACTIONS) -> dict:
+    """Force RMSE of the frames kept when the most uncertain ones are rejected.
+
+    For each fraction f, keep the ceil(f n) frames with the lowest per-frame RMS
+    sigma and return the force RMSE over all their components: the root of the
+    atom-weighted mean square, not the mean of per-frame RMSEs (2026-11-25
+    review, finding 13). ``oracle_rmse`` keeps the frames with the lowest error
+    instead, the best any ranking can do when frames have equal atom counts (as
+    in every design-C set, each one trajectory or replicas of one cell);
+    ``random_rmse`` is the RMSE of all
+    frames, what a ranking without information achieves on average.
+    """
+    sq = np.bincount(frame, (err ** 2).sum(axis=1))
+    count = np.bincount(frame) * 3
+    fe, fs = per_frame(err, sigma, frame)
+
+    def kept_rmse(order: np.ndarray, f: float) -> float:
+        keep = order[: max(1, int(np.ceil(f * len(order))))]
+        return float(np.sqrt(sq[keep].sum() / count[keep].sum()))
+
+    by_sigma = np.argsort(fs, kind="stable")
+    by_error = np.argsort(fe, kind="stable")
+    return {"fractions": [float(f) for f in fractions],
+            "rmse": [kept_rmse(by_sigma, f) for f in fractions],
+            "oracle_rmse": [kept_rmse(by_error, f) for f in fractions],
+            "random_rmse": float(np.sqrt(sq.sum() / count.sum()))}
+
+
+def block_rmse(err: np.ndarray, frame: np.ndarray, block: np.ndarray) -> dict:
+    """Force RMSE of each block of frames, in block order, and the last-over-first ratio.
+
+    On a single trajectory split into time blocks this is the leakage trend of
+    the 2026-11-25 review (finding 3): a fine-tuned model whose error rises
+    along the blocks while the zero-shot model stays flat is drawing on
+    correlation with the training trajectory.
+    """
+    sq = np.bincount(frame, (err ** 2).sum(axis=1))
+    count = np.bincount(frame) * 3
+    labels = np.unique(block)
+    rmse = [float(np.sqrt(sq[block == b].sum() / count[block == b].sum())) for b in labels]
+    return {"blocks": [int(b) for b in labels], "rmse": rmse,
+            "last_over_first": rmse[-1] / rmse[0] if rmse[0] > 0 else float("nan")}
+
+
+def energy_summary(err: np.ndarray, sigma: np.ndarray | None = None) -> dict:
+    """Energy accuracy (and ranking, given a sigma) of one set; per-atom energies in eV/atom.
+
+    ``err`` is the predicted minus reference energy of each frame divided by
+    its atom count; ``sigma`` the matching per-atom energy uncertainty.
+
+    * ``energy_bias``: the mean error. It holds the difference of energy
+      references (the zero-shot model's isolated-atom energies are not those of
+      the QE pseudopotentials, and LiF-only training cannot separate the Li and
+      F references), so it is reported but not compared between sets.
+    * ``energy_rmse``: raw RMSE, bias included.
+    * ``energy_rmse_centred``: the RMSE after removing the set's mean error,
+      i.e. the spread of the error within the set. One constant is fitted per
+      set and arm, the same way for every arm, so it does not favour one arm
+      (finding 14 was about offsets fitted for the zero-shot model only).
+    * ``energy_spearman``: Spearman rho between the per-frame |centred error|
+      and sigma, when a sigma is given.
+    """
+    e = np.asarray(err, dtype=float)
+    centred = e - e.mean()
+    out = {"n_frames": int(len(e)), "energy_bias": float(e.mean()),
+           "energy_rmse": float(np.sqrt(np.mean(e ** 2))),
+           "energy_rmse_centred": float(np.sqrt(np.mean(centred ** 2)))}
+    if sigma is not None:
+        s = np.asarray(sigma, dtype=float)
+        out["energy_rms_sigma"] = float(np.sqrt(np.mean(s ** 2)))
+        out["energy_spearman"] = spearman(np.abs(centred), s)
+    return out

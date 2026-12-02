@@ -15,7 +15,8 @@ def frames(n, runs, rng, scale=1.0):
     for i in range(n):
         a = Atoms("LiF" * 2, positions=rng.normal(size=(4, 3)), cell=[5, 5, 5], pbc=True)
         a.arrays["REF_forces"] = rng.normal(size=(4, 3))
-        a.info.update({"run": runs[i % len(runs)], "scf_step": 10 * i, "shift_scale": scale})
+        a.info.update({"run": runs[i % len(runs)], "scf_step": 10 * i, "shift_scale": scale,
+                       "REF_energy": float(rng.normal(-100.0, 1.0))})
         out.append(a)
     return out
 
@@ -48,7 +49,13 @@ class EvaluateTests(unittest.TestCase):
                 scale = np.concatenate([np.full((len(a), 3), a.info["shift_scale"]) for a in fr])
                 sigma = 0.1 * scale  # overconfident by 2x: errors drawn with 0.2 * scale
                 mean = ref + rng.normal(0.0, 2 * sigma)
-                return (mean, sigma) if len(arm["members"]) > 1 else (mean, None)
+                ref_e = np.array([a.info["REF_energy"] for a in fr])
+                energy = {"energy": ref_e + 4 * (0.3 + 0.01 * rng.normal(size=len(fr))),  # 4 atoms per frame
+                          "sigma": None, "members": None}
+                if len(arm["members"]) > 1:
+                    energy["sigma"] = np.full(len(fr), 0.04)
+                    return mean, sigma, None, energy
+                return mean, None, None, energy
 
             report = uq_evaluate.evaluate(run, data, device="cpu", dtype="float64", block_steps=100,
                                           n_boot=50, target=0.9, predictor=mock)
@@ -61,6 +68,20 @@ class EvaluateTests(unittest.TestCase):
             self.assertIn("accuracy only", report["arms"]["single"]["sets"]["test_replicas"]["note"])
             self.assertTrue((run / "evaluation" / "metrics.json").exists())
             self.assertTrue((run / "evaluation" / "ens" / "shift_far.npz").exists())
+            # secondary metrics: energies, risk-coverage, and the time-block trend of a single trajectory
+            energy = test_row["energy"]
+            self.assertAlmostEqual(energy["energy_bias"], 0.3, delta=0.01)
+            self.assertLess(energy["energy_rmse_centred"], 0.02)
+            self.assertIn("energy_spearman", energy)
+            single = report["arms"]["single"]["sets"]
+            self.assertNotIn("energy_spearman", single["test_replicas"]["energy"])
+            self.assertEqual(len(test_row["risk_coverage"]["rmse"]), 4)
+            self.assertNotIn("risk_coverage", single["test_replicas"])
+            self.assertNotIn("block_rmse", test_row)  # replicas, not time blocks
+            self.assertEqual(len(single["shift_far"]["block_rmse"]["rmse"]), 6)  # 60 frames x 10 steps / 100
+            saved = np.load(run / "evaluation" / "ens" / "test_replicas.npz")
+            self.assertEqual(saved["energy_err"].shape, (60,))
+            self.assertEqual(saved["energy_sigma"].shape, (60,))
 
 
 class MemberDiversityTest(unittest.TestCase):
@@ -125,6 +146,17 @@ class EvaluatorPartsTest(unittest.TestCase):
                     expected.append(atoms.get_forces())
                 np.testing.assert_allclose(got[index], np.concatenate(expected), atol=1e-10)
             self.assertGreater(np.abs(got[0] - got[1]).max(), 1e-8)
+            _, energies = uq_evaluate.ensemble_predictions(members, Path(tmp), frames, "cpu", "float64",
+                                                           batch_size=2)
+            self.assertEqual(energies.shape, (2, 5))
+            for index, head in enumerate(("h0", "h1")):
+                calc = MACECalculator(model_paths=[str(path)], device="cpu", default_dtype="float64", head=head)
+                expected = []
+                for atoms in frames:
+                    atoms = atoms.copy()
+                    atoms.calc = calc
+                    expected.append(atoms.get_potential_energy())
+                np.testing.assert_allclose(energies[index], expected, atol=1e-8)
 
     def test_parallel_bootstrap_matches_in_process(self):
         rng = np.random.default_rng(1)
