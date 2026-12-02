@@ -208,6 +208,24 @@ def _check_foundation_and_initial_heads(model, foundation):
         print("[uq_compare] element-mapped foundation weights and distinct initial head readouts verified")
 
 
+def _cast_to_default_dtype(model):
+    """Cast every floating tensor of ``model`` to the run's default dtype.
+
+    MACE converts a foundation model to ``--default_dtype`` only when it
+    downloads a named one; a file path (as here) is loaded as saved, float64
+    for MACE-OMAT. ``configure_model`` then copies those float64 weights into a
+    model built in the default dtype, and a float32 run fails at its first
+    forward pass ("both inputs should have same dtype"; smoke run 2026-12-02).
+    ``Module.to`` keeps the parameter objects, so ``requires_grad`` survives.
+    """
+    dtype = torch.get_default_dtype()
+    found = {t.dtype for t in [*model.parameters(), *model.buffers()] if t.is_floating_point()}
+    if found and found != {dtype}:
+        model.to(dtype)
+        print(f"[uq_compare] model cast to {dtype} (had {', '.join(sorted(map(str, found)))})")
+    return model
+
+
 def _checked_configure_model(*args, **kwargs):
     model, output_args = _original_configure_model(*args, **kwargs)
     run_args = args[0] if args else kwargs.get("args")
@@ -346,7 +364,7 @@ def _checked_configure_model(*args, **kwargs):
             f"[uq_compare] frozen body: {len(model.heads)} head(s) "
             f"{model.heads}, descriptors frozen, readouts trainable"
         )
-    return model, output_args
+    return _cast_to_default_dtype(model), output_args
 
 
 def _checked_get_params_options(run_args, model):
@@ -1159,6 +1177,9 @@ def _run_training(
         )
 
     run_dir.mkdir(parents=True, exist_ok=False)
+    # MACE creates this folder only when it writes a checkpoint, but saves the
+    # final model into it; the shallow ensemble's 0-epoch init run writes none.
+    (run_dir / "checkpoints").mkdir()
     frozen = freeze is not None
     force_weight = getattr(options, "forces_weight", None)
     if force_weight is None:

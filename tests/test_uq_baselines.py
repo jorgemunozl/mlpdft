@@ -378,6 +378,7 @@ class EndValidationModeTest(unittest.TestCase):
         def fake_run(args):
             captured["args"] = args
             captured["active"] = None if uc._ACTIVE_CHECKPOINT_EPOCHS is None else set(uc._ACTIVE_CHECKPOINT_EPOCHS)
+            captured["checkpoints_dir_exists"] = Path(args.checkpoints_dir).is_dir()
             Path(args.model_dir).mkdir(parents=True, exist_ok=True)
             (Path(args.model_dir) / f"{args.name}.model").write_text("model")
 
@@ -402,6 +403,7 @@ class EndValidationModeTest(unittest.TestCase):
                 paths.append(path)
             uc._run_training(options, "job", Path(tmp) / "job", *paths, seed=1, scheduler_t0=scheduler_t0,
                              freeze=freeze, epochs=epochs if freeze else None)
+        self.assertTrue(captured["checkpoints_dir_exists"])  # MACE saves the final model there
         return captured["args"], captured["active"]
 
     def test_fixed_budget_validates_and_saves_only_the_last_epoch(self):
@@ -463,6 +465,25 @@ class EndValidationModeTest(unittest.TestCase):
         self.assertGreaterEqual(record["seconds"], 0.0)
 
 
+
+class DtypeCastTests(unittest.TestCase):
+    def test_configured_model_is_cast_to_the_run_dtype(self):
+        import mlpdft.uq_compare as uc
+
+        model = toy_model(heads=("h0",))  # float64, like the MACE-OMAT file
+        frozen = next(model.parameters())
+        frozen.requires_grad_(False)
+        previous = torch.get_default_dtype()
+        try:
+            torch.set_default_dtype(torch.float32)
+            out = uc._cast_to_default_dtype(model)
+        finally:
+            torch.set_default_dtype(previous)
+        self.assertIs(out, model)
+        dtypes = {t.dtype for t in [*model.parameters(), *model.buffers()] if t.is_floating_point()}
+        self.assertEqual(dtypes, {torch.float32})
+        self.assertFalse(next(model.parameters()).requires_grad)  # frozen tensors stay frozen
+        self.assertTrue(any(p.requires_grad for p in model.parameters()))
 
 class SeedResolutionTests(unittest.TestCase):
     def test_split_seed_follows_the_seed_set_unless_given(self):
