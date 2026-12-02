@@ -1,7 +1,7 @@
 # Run the shift-ladder baseline on RunPod (12 h)
 
 One A40 pod runs two things: a 30-minute smoke run, then the 1,000-label
-baseline (about 8 h). Results go to the private Hugging Face repository after
+baseline (about 8.5 h; the smoke run's projection gives the measured figure). Results go to the private Hugging Face repository after
 each arm, so a run stopped early keeps everything that finished.
 
 ## Prerequisites
@@ -41,7 +41,7 @@ me the end of the log:
 tail -150 run_outputs/smoke-runpod/run.log
 ```
 
-### 3. Baseline (about 8 h)
+### 3. Baseline (about 8.5 h)
 
 ```bash
 DEADLINE_MINUTES=630 RUN_ID=baseline-1000-s1 bash scripts/run_shift_ladder.sh
@@ -69,5 +69,5 @@ last upload. Models, metrics and the full log are in
 |---|---|
 | Pod start, clone, first install | ~10 min |
 | Smoke run | ~30 min |
-| Baseline | ~8 h (stops at 10.5 h at the latest) |
+| Baseline | ~8.5 h, including the snapshot burn-in cycle (stops at 10.5 h at the latest) |
 | **Total** | **under 12 h** |

@@ -157,6 +157,29 @@ class ToyMaceLLPRTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 llpr.predict_force_sigma(model_path, "missing", Path(tmp) / "cov.npz", self.frames)
 
+    def test_evaluator_llpr_branch_returns_forces_sigmas_and_energies(self):
+        from mlpdft import uq_evaluate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model_path = Path(tmp) / "toy.model"
+            torch.save(self.model, model_path)
+            llpr.fit_llpr(model_path, "h1", self.frames[:2], self.frames[2:], Path(tmp) / "cov.npz",
+                          log=lambda *_: None)
+            arm = {"kind": "llpr", "model_path": "toy.model", "head": "h1", "covariance": "cov.npz"}
+            forces, sigma, members, energy = uq_evaluate.predict(arm, Path(tmp), self.frames, "cpu", "float64")
+            self.assertIsNone(members)
+            self.assertEqual(forces.shape, (3 * 8, 3))
+            self.assertEqual(sigma.shape, (3 * 8, 3))
+            self.assertEqual(energy["energy"].shape, (3,))
+            self.assertTrue(np.all(np.isfinite(energy["sigma"])) and np.all(energy["sigma"] > 0))
+            calc = MACECalculator(model_paths=[str(model_path)], device="cpu", default_dtype="float64", head="h1")
+            expected = []
+            for atoms in self.frames:
+                atoms = atoms.copy()
+                atoms.calc = calc
+                expected.append(atoms.get_potential_energy())
+            np.testing.assert_allclose(energy["energy"], expected, atol=1e-8)
+
 
 class NLLLossTest(unittest.TestCase):
     def test_finite_and_matches_formula(self):
