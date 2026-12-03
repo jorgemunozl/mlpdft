@@ -48,8 +48,15 @@ superseded_by: —
 >    committee's. The runner checks the body against the foundation, refuses a
 >    copied readout and refuses two members with the same initial readout.
 > 4. The baseline's probe, LLPR and shallow-ensemble runs are not reported as
->    evidence about those methods (rule 1). The follow-up node reruns them with
->    the LLPR refitted on the new probe.
+>    evidence about those methods (rule 1). They stay archived with the rest
+>    of the baseline (results repository, `baseline-1000-s1`), and the
+>    supplement reports their failed screen and the corrected budget. The
+>    follow-up node reruns them with the LLPR refitted on the new probe.
+> 5. These repairs leave the rules confirmatory. The budgets come from the
+>    update accounting, the rule-1 screen and training-set errors. The
+>    baseline's `test_timeblock` errors (probe 22.9, shallow ensemble
+>    132.6 meV/Å) were seen at the rule-10 pipeline check, but they set no
+>    budget or setting.
 
 > **Accepted 2026-12-02**, before any design-C number exists. The acceptance
 > fills in the two parts that were pending: the convergence check of rule 1
