@@ -113,7 +113,7 @@ def dataset(manifest_path: Path) -> Data:
 
 
 def _model_class(run: str) -> str | None:
-    if run.startswith(("independent_seed", "warm_snapshots")):
+    if run.startswith(("independent_seed", "reinit_seed", "warm_snapshots")):
         return "full"
     if run.startswith("mhc"):
         return "mhc"
@@ -176,7 +176,7 @@ def measure(records: list[dict]) -> dict:
             "overhead": dict(overhead), "setup": setup}
 
 
-TRAIN_JOBS = {"committee": 3, "snapshots": 1, "mhc": 1, "frozen-probe": 1, "shallow-nll": 1}
+TRAIN_JOBS = {"committee": 3, "committee-reinit": 3, "snapshots": 1, "mhc": 1, "frozen-probe": 1, "shallow-nll": 1}
 
 
 def project(measured: dict, smoke: Settings, target: Settings, data: Data) -> dict[str, dict[str, float]]:
@@ -196,7 +196,7 @@ def project(measured: dict, smoke: Settings, target: Settings, data: Data) -> di
         train = llpr = forces = 0.0
         evaluations = graph_builds = 0
         for arm in arms:
-            if arm == "committee":
+            if arm in ("committee", "committee-reinit"):
                 train += 3 * target.epochs * target.labels * (rate.get("full") or 0.0)
                 evaluations, graph_builds = evaluations + 3, graph_builds + 1
             elif arm == "snapshots":

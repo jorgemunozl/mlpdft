@@ -7,6 +7,11 @@ optionally the frozen-body multi-head committee (MHC) of Beck et al.
 (arXiv:2508.09907) plus a frozen-body point estimate, then reports DFT test
 errors and uncertainty-ranking metrics.
 
+``committee-reinit`` is the committee with each member's readout re-initialised
+from its own seed instead of copied from the foundation (body still the
+foundation's, same bootstrap draws); it answers whether the shared readout
+initialisation is what makes the committee collapse (ADR-0007, 2026-11-29).
+
 Two single-model baselines share the frozen body: ``shallow-nll`` (K readout
 heads trained jointly on the full training set with a Gaussian NLL on forces,
 see ``mlpdft.shallow_ensemble``) and ``llpr`` (last-layer prediction rigidity
@@ -24,6 +29,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import hashlib
 import importlib
 import json
 import os
@@ -208,6 +214,61 @@ def _check_foundation_and_initial_heads(model, foundation):
         print("[uq_compare] element-mapped foundation weights and distinct initial head readouts verified")
 
 
+def _readout_fingerprint(model) -> str:
+    """SHA-256 of every readout tensor, to tell members' initial readouts apart."""
+    digest = hashlib.sha256()
+    for name, tensor in sorted(model.readouts.state_dict().items()):
+        digest.update(name.encode())
+        digest.update(tensor.detach().to("cpu", torch.float64).contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
+def _copied_readout_stages(model, foundation) -> list[int]:
+    """Readout stages whose every tensor equals the foundation's (a copied readout)."""
+    copied = []
+    for index, (target, source) in enumerate(zip(model.readouts, foundation.readouts)):
+        source_state = source.state_dict()
+        tensors = target.state_dict()
+        if tensors and all(
+            key in source_state
+            and value.shape == source_state[key].shape
+            and torch.allclose(value.detach().to("cpu", torch.float64),
+                               source_state[key].detach().to("cpu", torch.float64))
+            for key, value in tensors.items()
+        ):
+            copied.append(index)
+    return copied
+
+
+def _check_reinitialised_readout(model, foundation, work_dir: Path, seed: int) -> dict:
+    """A committee-reinit member: the foundation body with a random readout.
+
+    MACE copies the foundation readout only when ``foundation_filter_elements``
+    is true (``load_foundations_elements(load_readout=...)``); with it false the
+    readout keeps the random weights drawn after ``set_seeds(seed)``, and the
+    body and the scale/shift are still copied. Checked here, and the readout's
+    fingerprint is written so the runner can check that members differ.
+    """
+    if foundation is None:
+        raise RuntimeError("committee-reinit: no foundation model reached configure_model")
+    _check_foundation_and_initial_heads(model, foundation)  # the body is the foundation's
+    if len(model.readouts) != len(foundation.readouts):
+        raise RuntimeError("committee-reinit: model and foundation readout stacks differ")
+    copied = _copied_readout_stages(model, foundation)
+    if copied:
+        raise RuntimeError(f"committee-reinit: readout stage(s) {copied} were copied from the foundation")
+    record = {"seed": int(seed), "readout_sha256": _readout_fingerprint(model),
+              "foundation_readout_sha256": _readout_fingerprint(foundation)}
+    (work_dir / "initial_readout.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    print(f"[uq_compare] committee-reinit: foundation body, random readout from seed {seed} "
+          f"({record['readout_sha256'][:12]})")
+    return record
+
+
+def _foundation_argument(args):
+    return next((item for item in args if hasattr(item, "readouts") and hasattr(item, "heads")), None)
+
+
 def _cast_to_default_dtype(model):
     """Cast every floating tensor of ``model`` to the run's default dtype.
 
@@ -229,6 +290,8 @@ def _cast_to_default_dtype(model):
 def _checked_configure_model(*args, **kwargs):
     model, output_args = _original_configure_model(*args, **kwargs)
     run_args = args[0] if args else kwargs.get("args")
+    if getattr(run_args, "_uq_reinit_readout", False):
+        _check_reinitialised_readout(model, _foundation_argument(args), Path(run_args.work_dir), run_args.seed)
     if getattr(run_args, "_uq_frozen_body", False):
         if run_args.freeze != FROZEN_BODY_LAYERS:
             raise RuntimeError(
@@ -247,14 +310,7 @@ def _checked_configure_model(*args, **kwargs):
         for name, parameter in model.named_parameters():
             if name.split(".")[0] in _DESCRIPTOR_PREFIXES:
                 parameter.requires_grad = False
-        foundation = next(
-            (
-                item
-                for item in args
-                if hasattr(item, "readouts") and hasattr(item, "heads")
-            ),
-            None,
-        )
+        foundation = _foundation_argument(args)
         if foundation is None:
             raise RuntimeError("Frozen-body run did not receive a foundation model")
         # load_foundations_elements copies the Bessel weights and the message
@@ -594,7 +650,7 @@ def parse_args() -> argparse.Namespace:
         "--arms",
         default=None,
         help=(
-            "Comma-separated arms to train/evaluate: committee, snapshots, "
+            "Comma-separated arms to train/evaluate: committee, committee-reinit, snapshots, "
             "multihead-bootstrap, mhc, frozen-probe, shallow-nll, llpr, "
             "zero-shot. Defaults to "
             "mhc,frozen-probe (Experiment 3). Pass committee,snapshots,"
@@ -754,6 +810,7 @@ def parse_args() -> argparse.Namespace:
 
 ALL_ARMS = (
     "committee",
+    "committee-reinit",
     "snapshots",
     "multihead-bootstrap",
     "mhc",
@@ -1165,9 +1222,15 @@ def _run_training(
     epochs: int | None = None,
     energy_offset: dict[int, float] | None = None,
     warm_start_readout: bool = False,
+    reinit_readout: bool = False,
 ) -> Path:
     if multihead_files is not None and head_files is not None:
         raise ValueError("Pass either multihead_files (replay) or head_files (MHC)")
+    if reinit_readout:
+        # Full fine-tune whose readout MACE leaves at its seeded random init.
+        if freeze is not None or warm_start_readout or multihead_files or head_files:
+            raise ValueError("reinit_readout is for a single-head full fine-tune")
+        foundation_filter_elements = False
 
     if energy_offset is None:
         energy_offset = _isolated_atom_energies(
@@ -1271,6 +1334,7 @@ def _run_training(
     )
     mace_args.num_workers = options.num_workers
     mace_args._uq_warm_start_readout = bool(warm_start_readout)
+    mace_args._uq_reinit_readout = bool(reinit_readout)
 
     if multihead_files is not None:
         mace_args.multiheads_finetuning = True
@@ -1329,6 +1393,7 @@ def _run_training(
                 "energy_weight": hyperparams.energy_weight,
                 "patience": hyperparams.patience,
                 "warm_start_readout": bool(warm_start_readout),
+                "reinit_readout": bool(reinit_readout),
             },
             indent=2,
         ),
@@ -2360,12 +2425,86 @@ def _evaluate_llpr(
 
 ENSEMBLE_ARM_METHODS = {
     "committee": "independent_committee",
+    "committee-reinit": "reinit_committee",
     "snapshots": "warm_snapshots",
     "multihead-bootstrap": "multihead_bootstrap",
     "mhc": "frozen_mhc",
     "frozen-probe": "frozen_probe",
     "shallow-nll": "shallow_nll",
 }
+
+
+# arm -> member name template, readout re-initialised
+COMMITTEE_ARMS = {
+    "committee": ("independent_seed_{seed}", False),
+    "committee-reinit": ("reinit_seed_{seed}", True),
+}
+
+
+def _train_committee(
+    options: argparse.Namespace,
+    run_root: Path,
+    arm: str,
+    train_frames: list[Atoms],
+    train_file: Path,
+    valid_file: Path,
+    test_file: Path,
+) -> tuple[list[tuple[str, Path, str | None]], list[dict[str, Any]]]:
+    """Three full fine-tunes, one per seed, each on its own block bootstrap.
+
+    ``committee-reinit`` differs from ``committee`` only in the readout: each
+    member's is drawn from its seed instead of copied from the foundation. The
+    bootstrap draws depend only on the seeds, so both arms resample alike.
+    """
+    template, reinit = COMMITTEE_ARMS[arm]
+    bootstrap: dict[str, Path] = {}
+    if options.bootstrap_committee:
+        bootstrap = _make_bootstrap_files(
+            train_frames,
+            run_root / f"{arm.replace('-', '_')}_bootstrap_data",
+            options.seeds,
+            options.bootstrap_block_size,
+            names=[f"committee_seed_{seed}" for seed in options.seeds],
+        )
+    members: list[tuple[str, Path, str | None]] = []
+    records: list[dict[str, Any]] = []
+    for seed in options.seeds:
+        name = template.format(seed=seed)
+        run_dir = run_root / name
+        member_train_file = bootstrap[f"committee_seed_{seed}"] if options.bootstrap_committee else train_file
+        started = time.perf_counter()
+        model_path = _run_training(
+            options,
+            name,
+            run_dir,
+            member_train_file,
+            valid_file,
+            test_file,
+            seed,
+            options.epochs,
+            reinit_readout=reinit,
+        )
+        elapsed = time.perf_counter() - started
+        _cleanup_checkpoints(run_dir)
+        members.append((name, model_path, None))
+        record = {
+            "name": name,
+            "arm": arm,
+            "seconds": elapsed,
+            "model": str(model_path),
+            "train_file": str(member_train_file),
+            "readout_init": "random (member seed)" if reinit else "foundation",
+        }
+        if reinit:
+            record["initial_readout_sha256"] = json.loads(
+                (run_dir / "initial_readout.json").read_text(encoding="utf-8")
+            )["readout_sha256"]
+        records.append(record)
+    if reinit:
+        fingerprints = [record["initial_readout_sha256"] for record in records]
+        if len(set(fingerprints)) != len(fingerprints):
+            raise RuntimeError("committee-reinit: two members started from the same readout")
+    return members, records
 
 
 def _relative_to(path: Path, root: Path) -> str:
@@ -2448,8 +2587,8 @@ def main() -> None:
             "--warm-start-readout is force-only: pass --energy-weight 0. The "
             "foundation readout uses a different E0 reference from the QE data."
         )
-    if "committee" in arms and len(options.seeds) != 3:
-        raise SystemExit("The committee arm requires exactly three --seeds")
+    if {"committee", "committee-reinit"} & set(arms) and len(options.seeds) != 3:
+        raise SystemExit("The committee arms require exactly three --seeds")
     if (
         "multihead-bootstrap" in arms
         and not options.skip_multihead
@@ -2531,50 +2670,13 @@ def main() -> None:
     run_records: list[dict[str, Any]] = []
     methods: dict[str, list[tuple[str, Path, str | None]]] = {}
 
-    if "committee" in arms:
-        committee_members = []
-        committee_bootstrap: dict[str, Path] = {}
-        if options.bootstrap_committee:
-            bootstrap_dir = run_root / "committee_bootstrap_data"
-            committee_bootstrap = _make_bootstrap_files(
-                train_frames,
-                bootstrap_dir,
-                options.seeds,
-                options.bootstrap_block_size,
-                names=[f"committee_seed_{seed}" for seed in options.seeds],
+    for arm in COMMITTEE_ARMS:
+        if arm in arms:
+            members, records = _train_committee(
+                options, run_root, arm, train_frames, train_file, valid_file, test_file
             )
-        for seed in options.seeds:
-            name = f"independent_seed_{seed}"
-            run_dir = run_root / name
-            member_train_file = (
-                committee_bootstrap[f"committee_seed_{seed}"]
-                if options.bootstrap_committee
-                else train_file
-            )
-            started = time.perf_counter()
-            model_path = _run_training(
-                options,
-                name,
-                run_dir,
-                member_train_file,
-                valid_file,
-                test_file,
-                seed,
-                options.epochs,
-            )
-            elapsed = time.perf_counter() - started
-            _cleanup_checkpoints(run_dir)
-            committee_members.append((name, model_path, None))
-            run_records.append(
-                {
-                    "name": name,
-                    "arm": "committee",
-                    "seconds": elapsed,
-                    "model": str(model_path),
-                    "train_file": str(member_train_file),
-                }
-            )
-        methods["independent_committee"] = committee_members
+            methods[ENSEMBLE_ARM_METHODS[arm]] = members
+            run_records.extend(records)
 
     if "snapshots" in arms:
         snapshot_name = "warm_snapshots"

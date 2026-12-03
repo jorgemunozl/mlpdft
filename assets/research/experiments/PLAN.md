@@ -25,6 +25,7 @@ All arms start from MACE-OMAT-medium.
 | Arm | Training | Uncertainty |
 |---|---|---|
 | `committee` | 3 independent full fine-tunes (different seeds; the runner's maximum) | spread of members |
+| `committee-reinit` | the committee with each member's readout drawn from its seed; once, at 1,000 labels, because the baseline committee collapsed (ADR-0009, 2026-12-03) | spread of members |
 | `snapshots` | one full fine-tune with warm restarts, 3 snapshots | spread of snapshots |
 | `mhc` | frozen body, 4 random heads on disjoint quarters of the pool ([ADR-0001](../decisions/ADR-0001-four-head-disjoint.md)) | spread of heads |
 | `shallow-nll` | frozen body, 4 heads on all frames, trained jointly with a Gaussian NLL | spread of heads |
@@ -48,16 +49,18 @@ All arms start from MACE-OMAT-medium.
     the snapshot run. The snapshot run is 4 cycles of 17 epochs; the first is
     a discarded burn-in, and the members come from epochs 33, 50 and 67
     (ADR-0007, revised 2026-11-27);
-  - frozen-body arms: force-only, lr 1e-3, batch 16. At 1,000 labels each
-    head gets about 940 optimizer steps: MHC 60 epochs (250 frames per head),
-    shallow-nll and probe 15 epochs (all frames). MHC and shallow-nll
-    therefore get the same compute;
+  - frozen-body arms: force-only, lr 1e-3, batch 16, 60 epochs at 1,000
+    labels. MACE trains every MHC head on every batch, so each MHC head gets
+    about 3,750 optimiser updates, and so do the probe and each shallow head
+    at the same epochs (ADR-0009, 2026-12-03; the 15 epochs used before gave
+    them a quarter of that). The shallow ensemble's first 30 epochs are its
+    MSE warm-up (`--shallow-warmup-fraction 0.5`);
   - other rungs keep the number of optimizer steps, not the number of epochs,
     so small rungs are not under-trained. Full fine-tunes run `--epochs` 204,
     102 and 33 at 250, 500 and 1,536 labels, so the snapshot cycles are 68, 34
     and 11 epochs, each with one burn-in cycle (ADR-0007, revised
-    2026-11-29). Frozen-body arms run MHC 240, 120 and 39 epochs and
-    shallow-nll and probe 60, 30 and 10 (ADR-0007, revised 2026-12-02);
+    2026-11-29). Frozen-body arms, MHC, shallow-nll and probe alike, run 240,
+    120 and 39 epochs (ADR-0007, revised 2026-12-03);
   - every model passes the convergence check of ADR-0009 rule 1, which the
     runner applies after each arm group (`convergence.json`). An arm that
     fails its screen gets one control run with twice the epochs.
@@ -74,17 +77,19 @@ baseline.
 
 | Rung (`LABELS`) | `--epochs` (snapshot cycle) | `--mhc-epochs` | `--shallow-epochs`, `--probe-epochs` |
 |---:|---:|---:|---:|
-| 250 | 204 (68) | 240 | 60 |
-| 500 | 102 (34) | 120 | 30 |
-| 1,000 (baseline) | 51 (17) | 60 | 15 |
-| 1,536 | 33 (11) | 39 | 10 |
+| 250 | 204 (68) | 240 | 240 |
+| 500 | 102 (34) | 120 | 120 |
+| 1,000 (baseline) | 51 (17) | 60 | 60 |
+| 1,536 | 33 (11) | 39 | 39 |
 
 Each rung runs once per seed set: `SEEDS=123,124,125`, `223,224,225` and
 `323,324,325`. At batch 16, with MACE dropping the last partial batch, every
 budget gives 3,060–3,170 optimiser steps per full fine-tune (no replay data),
-3,600–3,740 for the MHC, whose four heads share their batches (900–940 per
-head), and 900–960 for the probe and the shallow ensemble. The 1,000-label
-node with seed set 1 is the baseline.
+and 3,600–3,740 for every frozen-body head: each MHC head is updated on
+every batch, and the probe and the shallow heads see every batch. The
+1,000-label node with seed set 1 is the baseline. It ran on 2026-12-03 with
+the probe and the shallow ensemble at 15 epochs; its follow-up node reruns
+them at 60 and runs `committee-reinit` (ADR-0009, 2026-12-03).
 
 ## Evaluation
 

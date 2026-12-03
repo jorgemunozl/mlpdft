@@ -58,6 +58,10 @@ class ProjectionTest(unittest.TestCase):
         self.assertAlmostEqual(rows["snapshots"]["train"], 51 * 1000 * 0.05)
         self.assertAlmostEqual(rows["mhc"]["train"], 60 * 1000 * 0.04)
         self.assertAlmostEqual(rows["shallow-nll"]["train"], 15 * 1000 * 0.2)
+        target.groups = ["committee-reinit"]  # trained like the committee
+        reinit = prt.project(measured, smoke, target, data)["committee-reinit"]
+        self.assertAlmostEqual(reinit["train"], rows["committee"]["train"])
+        self.assertAlmostEqual(reinit["evaluate"], rows["committee"]["evaluate"])
         eval_atoms = 300 * 64 + 100 * 18
         self.assertAlmostEqual(rows["frozen-probe,llpr"]["llpr"], (300 * 64 + 103 * 64 + eval_atoms) * 0.01)
         self.assertAlmostEqual(rows["committee"]["evaluate"], 3 * eval_atoms * 0.001)

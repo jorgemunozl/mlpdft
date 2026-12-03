@@ -9,6 +9,48 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Revised 2026-12-03 (repairs after the pipeline check).** No rule changes.
+> The baseline node (1,000 labels, seed set 1) is the pipeline check of rule
+> 10, and no replica number exists yet. The owner decided the repairs on
+> 2026-12-03:
+>
+> 1. **Frozen probe and shallow ensemble: repaired budget.** Both failed the
+>    rule-1 screen (+11.8 % and +0.156 nats). Their training-set force errors
+>    were 3 to 30 times the MHC heads' (MACE's tables: probe 21.6 meV/Å, MHC
+>    head 0 7.6 meV/Å; shallow heads 82–235 meV/Å). The cause is an accounting
+>    error in ADR-0007's frozen-body budgets: MACE trains every MHC head on
+>    every batch, so in 60 epochs each head gets about 3,750 optimiser updates,
+>    not 940, while the probe and the shallow ensemble got about 940. Under
+>    rule 1 ("a run that fails is repaired and rerun") both now train the MHC's
+>    epochs at every rung (240, 120, 60 and 39), which gives every frozen-body
+>    head the same number of updates. The probe and the shallow heads then see
+>    each frame four times as often as an MHC head; rule 1 asks for converged
+>    models, and rule 6 measures the cost. If a repaired run fails the screen,
+>    the 2× control applies as written.
+> 2. **Shallow ensemble: MSE warm-up of half its epochs**
+>    (`--shallow-warmup-fraction 0.5`, was 0.2), so the NLL starts from heads
+>    near the MSE optimum. Basis, from training losses only: the MHC readouts
+>    (same body and learning rate) are within 15 % of their final training loss
+>    by mid-budget; the baseline's shallow heads entered the NLL at about
+>    200 meV/Å, and the NLL widened their spread instead of fitting them, the
+>    known failure of the Gaussian NLL when the mean is poor (Seitzer et al.,
+>    ICLR 2022); and the method's authors start the NLL from models near the
+>    MSE optimum ([Schäfer et al.](https://www.alphaxiv.org/abs/2602.15747),
+>    §IV).
+> 3. **Committee with re-initialised readouts.** The baseline committee
+>    collapsed on `test_timeblock` (error correlation 0.994; ensemble RMSE
+>    1.004 times the best member's), so the variant of the 2026-11-29 note to
+>    ADR-0007 runs once, at 1,000 labels, in seed set 1 (`--arms
+>    committee-reinit`). It is the committee with one change: each member's
+>    readout is drawn from its own seed instead of copied from the foundation.
+>    The body and scale/shift are the foundation's, and the seeds, bootstrap
+>    draws, 1:1 energy-force loss, learning rate and 51 epochs are the
+>    committee's. The runner checks the body against the foundation, refuses a
+>    copied readout and refuses two members with the same initial readout.
+> 4. The baseline's probe, LLPR and shallow-ensemble runs are not reported as
+>    evidence about those methods (rule 1). The follow-up node reruns them with
+>    the LLPR refitted on the new probe.
+
 > **Accepted 2026-12-02**, before any design-C number exists. The acceptance
 > fills in the two parts that were pending: the convergence check of rule 1
 > (checklist item 5) and the secondary metrics of rule 12 (checklist item 8:

@@ -366,7 +366,7 @@ class RunnerIntegrationTest(unittest.TestCase):
 class EndValidationModeTest(unittest.TestCase):
     """MACE configuration of the fixed-budget mode (MACE itself is mocked)."""
 
-    def _train(self, validation, epochs, scheduler_t0, freeze=None):
+    def _train(self, validation, epochs, scheduler_t0, freeze=None, reinit=False):
         from types import SimpleNamespace
 
         from ase.io import write
@@ -379,6 +379,7 @@ class EndValidationModeTest(unittest.TestCase):
             captured["args"] = args
             captured["active"] = None if uc._ACTIVE_CHECKPOINT_EPOCHS is None else set(uc._ACTIVE_CHECKPOINT_EPOCHS)
             captured["checkpoints_dir_exists"] = Path(args.checkpoints_dir).is_dir()
+            captured["run_config"] = json.loads((Path(args.work_dir) / "run_config.json").read_text())
             Path(args.model_dir).mkdir(parents=True, exist_ok=True)
             (Path(args.model_dir) / f"{args.name}.model").write_text("model")
 
@@ -402,9 +403,19 @@ class EndValidationModeTest(unittest.TestCase):
                 write(path, lif_frames(2), format="extxyz")
                 paths.append(path)
             uc._run_training(options, "job", Path(tmp) / "job", *paths, seed=1, scheduler_t0=scheduler_t0,
-                             freeze=freeze, epochs=epochs if freeze else None)
+                             freeze=freeze, epochs=epochs if freeze else None, reinit_readout=reinit)
         self.assertTrue(captured["checkpoints_dir_exists"])  # MACE saves the final model there
+        self.assertEqual(captured["run_config"]["reinit_readout"], reinit)
         return captured["args"], captured["active"]
+
+    def test_reinit_readout_turns_off_the_foundation_readout_copy(self):
+        args, _ = self._train("end", epochs=5, scheduler_t0=5, reinit=True)
+        self.assertFalse(args.foundation_filter_elements)  # MACE then keeps the seeded random readout
+        self.assertTrue(args._uq_reinit_readout)
+        self.assertFalse(args._uq_frozen_body)
+        args, _ = self._train("end", epochs=5, scheduler_t0=5)  # the committee keeps MACE's default copy
+        self.assertTrue(args.foundation_filter_elements)
+        self.assertFalse(args._uq_reinit_readout)
 
     def test_fixed_budget_validates_and_saves_only_the_last_epoch(self):
         args, active = self._train("end", epochs=5, scheduler_t0=5, freeze=6)
@@ -484,6 +495,85 @@ class DtypeCastTests(unittest.TestCase):
         self.assertEqual(dtypes, {torch.float32})
         self.assertFalse(next(model.parameters()).requires_grad)  # frozen tensors stay frozen
         self.assertTrue(any(p.requires_grad for p in model.parameters()))
+
+class ReinitCommitteeTests(unittest.TestCase):
+    """The committee-reinit arm: foundation body, readout from each member's seed."""
+
+    def test_readout_check_accepts_a_random_readout_and_rejects_a_copied_one(self):
+        from copy import deepcopy
+
+        import mlpdft.uq_compare as uc
+
+        foundation = toy_model(heads=("Default",), seed=0)
+        member_a, member_b = deepcopy(foundation), deepcopy(foundation)
+        for seed, member in ((1, member_a), (2, member_b)):
+            generator = torch.Generator().manual_seed(seed)
+            with torch.no_grad():
+                for parameter in member.readouts.parameters():
+                    parameter.copy_(torch.randn(parameter.shape, generator=generator, dtype=parameter.dtype))
+        with tempfile.TemporaryDirectory() as tmp:
+            record = uc._check_reinitialised_readout(member_a, foundation, Path(tmp), seed=1)
+            written = json.loads((Path(tmp) / "initial_readout.json").read_text())
+        self.assertEqual(written, record)
+        self.assertNotEqual(record["readout_sha256"], record["foundation_readout_sha256"])
+        self.assertNotEqual(uc._readout_fingerprint(member_a), uc._readout_fingerprint(member_b))
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(RuntimeError, "copied"):
+            uc._check_reinitialised_readout(deepcopy(foundation), foundation, Path(tmp), seed=1)
+        body_changed = deepcopy(member_a)
+        with torch.no_grad():
+            body_changed.products[0].linear.weight.add_(1.0)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(RuntimeError, "foundation mismatch"):
+            uc._check_reinitialised_readout(body_changed, foundation, Path(tmp), seed=1)
+
+    def _committee(self, arm, fingerprints):
+        from ase.io import read, write
+
+        import mlpdft.uq_compare as uc
+
+        calls = []
+
+        def fake_run_training(options, name, run_dir, train_file, *rest, reinit_readout=False, **kwargs):
+            calls.append((name, Path(train_file).read_text(), reinit_readout))
+            run_dir.mkdir(parents=True)
+            if reinit_readout:
+                (run_dir / "initial_readout.json").write_text(
+                    json.dumps({"readout_sha256": fingerprints[len(calls) - 1]}))
+            return run_dir / f"{name}.model"
+
+        options = argparse.Namespace(seeds=[123, 124, 125], bootstrap_committee=True, bootstrap_block_size=2,
+                                     epochs=51)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(uc, "_run_training", fake_run_training):
+            frames = lif_frames(6)
+            paths = []
+            for name in ("train", "valid", "test"):
+                write(Path(tmp) / f"{name}.extxyz", frames, format="extxyz")
+                paths.append(Path(tmp) / f"{name}.extxyz")
+            members, records = uc._train_committee(options, Path(tmp) / "run", arm, frames, *paths)
+        return members, records, calls
+
+    def test_both_committees_draw_the_same_bootstraps_and_differ_only_in_the_readout(self):
+        members, records, base = self._committee("committee", ["x", "y", "z"])
+        reinit_members, reinit_records, reinit = self._committee("committee-reinit", ["a", "b", "c"])
+        self.assertEqual([m[0] for m in members], ["independent_seed_123", "independent_seed_124",
+                                                   "independent_seed_125"])
+        self.assertEqual([m[0] for m in reinit_members], ["reinit_seed_123", "reinit_seed_124", "reinit_seed_125"])
+        self.assertEqual([c[1] for c in base], [c[1] for c in reinit])  # identical bootstrap draws
+        self.assertEqual(len({c[1] for c in base}), 3)  # one draw per seed
+        self.assertEqual(([c[2] for c in base], [c[2] for c in reinit]), ([False] * 3, [True] * 3))
+        self.assertEqual({r["arm"] for r in reinit_records}, {"committee-reinit"})
+        self.assertEqual([r["initial_readout_sha256"] for r in reinit_records], ["a", "b", "c"])
+        self.assertEqual({r["readout_init"] for r in records}, {"foundation"})
+
+    def test_members_with_the_same_initial_readout_are_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "same readout"):
+            self._committee("committee-reinit", ["a", "a", "c"])
+
+    def test_the_arm_is_known_and_has_its_own_method(self):
+        import mlpdft.uq_compare as uc
+
+        self.assertEqual(uc.parse_arms("committee,committee-reinit"), ("committee", "committee-reinit"))
+        self.assertEqual(uc.ENSEMBLE_ARM_METHODS["committee-reinit"], "reinit_committee")
+
 
 class SeedResolutionTests(unittest.TestCase):
     def test_split_seed_follows_the_seed_set_unless_given(self):

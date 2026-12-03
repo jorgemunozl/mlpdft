@@ -8,6 +8,16 @@ supersedes: —
 superseded_by: —
 ---
 
+> **Revised 2026-12-03 (frozen-body budgets corrected).** Item 3 of the
+> 2026-12-02 note was wrong. MACE trains every MHC head on every batch, so an
+> MHC head gets about 3,750 optimiser updates, four times the probe's and the
+> shallow ensemble's 940. From 2026-12-03 the probe and the shallow ensemble
+> run the MHC's epochs at every rung: 240, 120, 60 and 39 at 250, 500, 1,000
+> and 1,536 labels. The shallow ensemble's first half is its MSE warm-up. The
+> committee with re-initialised readouts runs once, at 1,000 labels, because
+> the baseline committee collapsed. Reasons and the decision:
+> [ADR-0009](ADR-0009-design-c-decision-rules.md), 2026-12-03 note.
+
 > **Revised 2026-12-02 (seed sets and the other rungs).** Recorded before any
 > design-C result:
 >
