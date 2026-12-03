@@ -123,11 +123,17 @@ class _HeadPasses:
             try:
                 return self._forces(chosen, training)
             except torch.cuda.OutOfMemoryError:
-                if self.per_pass == 1:
+                if not self.fewer():
                     raise
-                self.per_pass = max(1, self.per_pass // 2)
-                torch.cuda.empty_cache()
-                self.log(f"[shallow-nll] CUDA out of memory: {self.per_pass} head(s) per pass from now on")
+
+    def fewer(self) -> bool:
+        """Halve the heads per pass after a CUDA OOM; False if already one per pass."""
+        if self.per_pass == 1:
+            return False
+        self.per_pass = max(1, self.per_pass // 2)
+        torch.cuda.empty_cache()
+        self.log(f"[shallow-nll] CUDA out of memory: {self.per_pass} head(s) per pass from now on")
+        return True
 
     def _forces(self, chosen, training: bool) -> torch.Tensor:
         if self.per_pass == 1:
@@ -157,6 +163,12 @@ class ShallowConfig:
     # Heads evaluated in one model pass (None: all). 1 is the original loop of
     # one pass per head; the forces are the same either way.
     heads_per_pass: int | None = None
+    # True: the warm-up is a complete cosine cycle to eta_min (as the MHC heads'
+    # training), and the NLL phase starts a fresh Adam with its own cosine from
+    # nll_lr (default: lr), so the NLL starts at the MSE optimum. False: one
+    # cosine over all epochs (the follow-up node of 2026-12-03).
+    nll_restart: bool = False
+    nll_lr: float | None = None
     # False: fixed budget, no per-epoch validation and no early stopping; the
     # last epoch is the model (ADR-0004) and validation runs once at the end.
     validate_each_epoch: bool = True
@@ -243,9 +255,12 @@ def train_shallow_ensemble(init_model_path: str | Path, train_frames: Sequence[A
         log(f"[shallow-nll] {train_passes.per_pass} heads per pass; "
             f"matches one pass per head (max rel. diff {mismatch:.1e})")
 
-    optimizer = torch.optim.Adam(trainable, lr=config.lr, amsgrad=True, weight_decay=0.0)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=max(1, config.epochs), eta_min=config.eta_min)
+    def new_optimizer(lr: float, epochs: int):
+        opt = torch.optim.Adam(trainable, lr=lr, amsgrad=True, weight_decay=0.0)
+        return opt, torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs), eta_min=config.eta_min)
+
+    restart = config.nll_restart and 0 < config.warmup_epochs < config.epochs
+    optimizer, scheduler = new_optimizer(config.lr, config.warmup_epochs if restart else config.epochs)
     rng = np.random.default_rng(config.seed)
     log_file = open(log_path, "w", encoding="utf-8") if log_path else None
     best: dict[str, Any] = {"epoch": None, "nll": float("inf"), "state": None}
@@ -254,16 +269,30 @@ def train_shallow_ensemble(init_model_path: str | Path, train_frames: Sequence[A
     try:
         for epoch in range(config.epochs):
             phase = "mse" if epoch < config.warmup_epochs else "nll"
+            if restart and epoch == config.warmup_epochs:
+                nll_lr = config.nll_lr or config.lr
+                optimizer, scheduler = new_optimizer(nll_lr, config.epochs - config.warmup_epochs)
+                log(f"[shallow-nll] NLL phase: fresh optimiser, cosine from lr {nll_lr:g} "
+                    f"over {config.epochs - config.warmup_epochs} epochs")
             model.train()
             loss_sum, n_batches = 0.0, 0
             order = rng.permutation(len(train_data))
             with timing.timed({"kind": "shallow_epoch", "epoch": epoch, "samples": len(train_data),
                                "heads": n_heads}):
                 for chosen, target in _batches(train_targets, config.batch_size, order, device):
-                    pred = train_passes(chosen, training=True)
-                    loss = per_head_mse(pred, target) if phase == "mse" else ensemble_nll(pred, target, config.eps)
-                    optimizer.zero_grad(set_to_none=True)
-                    loss.backward()
+                    while True:  # the backward pass of a stacked batch can also run out of memory
+                        try:
+                            pred = train_passes(chosen, training=True)
+                            loss = (per_head_mse(pred, target) if phase == "mse"
+                                    else ensemble_nll(pred, target, config.eps))
+                            optimizer.zero_grad(set_to_none=True)
+                            loss.backward()
+                            break
+                        except torch.cuda.OutOfMemoryError:
+                            pred = loss = None
+                            optimizer.zero_grad(set_to_none=True)
+                            if not train_passes.fewer():
+                                raise
                     if config.clip_grad:
                         torch.nn.utils.clip_grad_norm_(trainable, config.clip_grad)
                     optimizer.step()

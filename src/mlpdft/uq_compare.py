@@ -718,6 +718,20 @@ def parse_args() -> argparse.Namespace:
         help="Fraction of shallow-nll epochs trained with per-head force MSE before the NLL",
     )
     parser.add_argument(
+        "--shallow-nll-restart",
+        action="store_true",
+        help=(
+            "Run the shallow-nll warm-up as a full cosine cycle (as the MHC heads' "
+            "training) and start the NLL phase with a fresh optimiser and cosine"
+        ),
+    )
+    parser.add_argument(
+        "--shallow-nll-lr",
+        type=float,
+        default=None,
+        help="Peak learning rate of the NLL phase with --shallow-nll-restart (default: the warm-up's)",
+    )
+    parser.add_argument(
         "--shallow-heads-per-pass",
         type=int,
         default=0,
@@ -2297,6 +2311,8 @@ def _train_shallow_nll_arm(
         seed=options.seeds[0],
         validate_each_epoch=getattr(options, "validation", "epoch") == "epoch",
         heads_per_pass=getattr(options, "shallow_heads_per_pass", 0) or None,
+        nll_restart=getattr(options, "shallow_nll_restart", False),
+        nll_lr=getattr(options, "shallow_nll_lr", None),
     )
     model_path = arm_dir / "models" / f"{name}.model"
     record = train_shallow_ensemble(

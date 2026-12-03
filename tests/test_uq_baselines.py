@@ -322,6 +322,49 @@ class StackedHeadPassTest(unittest.TestCase):
                 np.testing.assert_allclose(states[per_pass][name].numpy(), value.numpy(), atol=1e-10,
                                            err_msg=f"{name}, {per_pass} heads per pass")
 
+    def test_nll_restart_anneals_the_warm_up_and_restarts_the_nll_phase(self):
+        frames = lif_frames(5, seed=8)
+        model = toy_model(heads=("s0", "s1", "s2"))
+        with tempfile.TemporaryDirectory() as tmp:
+            init_path, out_path, log_path = (Path(tmp) / n for n in ("init.model", "out.model", "log.jsonl"))
+            torch.save(model, init_path)
+            config = ShallowConfig(epochs=4, warmup_fraction=0.5, batch_size=2, patience=None, seed=5, lr=1e-3,
+                                   validate_each_epoch=False, nll_restart=True, nll_lr=4e-4, eta_min=1e-6)
+            train_shallow_ensemble(init_path, frames[:4], frames[4:], out_path, config,
+                                   log_path=log_path, log=lambda *_: None)
+            lrs = [json.loads(line)["lr"] for line in log_path.read_text().splitlines()]
+        # warm-up: cosine over its 2 epochs, to eta_min; NLL: fresh cosine from 4e-4 over 2 epochs
+        np.testing.assert_allclose(lrs, [(1e-3 + 1e-6) / 2, 1e-6, (4e-4 + 1e-6) / 2, 1e-6], rtol=1e-6)
+
+    def test_out_of_memory_in_a_training_step_retries_with_fewer_heads(self):
+        import mlpdft.shallow_ensemble as shallow
+
+        frames = lif_frames(5, seed=8)
+        states, messages = {}, []
+        real_mse, calls = shallow.per_head_mse, {"n": 0}
+
+        def mse_that_fails_once(pred, target):
+            calls["n"] += 1
+            if calls["n"] == 1:  # as if the stacked step's loss or backward ran out of memory
+                raise torch.cuda.OutOfMemoryError("simulated")
+            return real_mse(pred, target)
+
+        for per_pass, failing in ((1, False), (None, True)):
+            model = toy_model(heads=("s0", "s1", "s2"))
+            with tempfile.TemporaryDirectory() as tmp:
+                init_path, out_path = Path(tmp) / "init.model", Path(tmp) / "out.model"
+                torch.save(model, init_path)
+                config = ShallowConfig(epochs=2, warmup_fraction=0.5, batch_size=2, patience=None, seed=5,
+                                       validate_each_epoch=False, heads_per_pass=per_pass)
+                with patch.object(shallow, "per_head_mse", mse_that_fails_once if failing else real_mse):
+                    record = train_shallow_ensemble(init_path, frames[:4], frames[4:], out_path, config,
+                                                    log=messages.append)
+                states[per_pass] = torch.load(out_path, weights_only=False).state_dict()
+        self.assertTrue(any("out of memory: 1 head(s) per pass" in m for m in messages), messages)
+        self.assertEqual(record["optimizer_steps"], 4)
+        for name, value in states[1].items():
+            np.testing.assert_allclose(states[None][name].numpy(), value.numpy(), atol=1e-10, err_msg=name)
+
 
 @unittest.skipUnless(os.path.isfile(FOUNDATION_MODEL), "foundation model not available")
 class FoundationReconstructionTest(unittest.TestCase):
