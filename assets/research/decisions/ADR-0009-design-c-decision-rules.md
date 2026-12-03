@@ -47,6 +47,14 @@ superseded_by: —
 >    draws, 1:1 energy-force loss, learning rate and 51 epochs are the
 >    committee's. The runner checks the body against the foundation, refuses a
 >    copied readout and refuses two members with the same initial readout.
+>    With random readouts the first epochs start about 7 eV/atom off and
+>    disturb the body (smoke run, 2026-12-03); the variant still runs as
+>    specified. Trigger fixed by the owner on 2026-12-03, before any result
+>    of this arm: a second variant whose readouts first train with forces
+>    only runs once, as a labelled ablation on its own node, only if a
+>    `committee-reinit` member fails the rule-1 screen or the members' mean
+>    force RMSE on `test_timeblock` exceeds 1.25 times the baseline
+>    committee's (2.48 meV/Å; 1.25 is rule 2's accuracy margin).
 > 4. The baseline's probe, LLPR and shallow-ensemble runs are not reported as
 >    evidence about those methods (rule 1). They stay archived with the rest
 >    of the baseline (results repository, `baseline-1000-s1`), and the

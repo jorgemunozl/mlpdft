@@ -17,6 +17,11 @@ superseded_by: —
 > committee with re-initialised readouts runs once, at 1,000 labels, because
 > the baseline committee collapsed. Reasons and the decision:
 > [ADR-0009](ADR-0009-design-c-decision-rules.md), 2026-12-03 note.
+>
+> Also decided by the owner on 2026-12-03: the boron systems are not
+> retrained (no boron in the training element table). Trained arms skip the
+> boron sets, and only the zero-shot model is evaluated on them, at no extra
+> cost. The remaining 11 rung and seed-set nodes run on the owner's cluster.
 
 > **Revised 2026-12-02 (seed sets and the other rungs).** Recorded before any
 > design-C result:
