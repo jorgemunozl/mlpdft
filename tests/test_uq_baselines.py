@@ -282,6 +282,47 @@ class ToyShallowEnsembleTest(unittest.TestCase):
         self.assertIn("valid_nll", record["final_valid"])
 
 
+class StackedHeadPassTest(unittest.TestCase):
+    """All heads in one model pass give the forces and training of one pass per head."""
+
+    def test_stacked_forces_and_gradients_match_one_pass_per_head(self):
+        from mlpdft.shallow_ensemble import head_copies, stacked_head_forces
+
+        model = toy_model(heads=("s0", "s1", "s2"))
+        frames = lif_frames(3, seed=7)
+        data = frames_to_data(model, frames, "s0")
+        chosen = [2, 0]
+        n_atoms = sum(len(frames[i]) for i in chosen)
+        separate = head_forces(model, collate([data[i] for i in chosen]), 3, training=True)
+        stacked = stacked_head_forces(model, head_copies(data, 3), chosen, range(3), "cpu", True, n_atoms)
+        np.testing.assert_allclose(stacked.detach().numpy(), separate.detach().numpy(), atol=1e-12)
+        weights = torch.randn(separate.shape, generator=torch.Generator().manual_seed(0), dtype=separate.dtype)
+        readout = [p for n, p in model.named_parameters() if n.startswith("readouts")]
+        grad_separate = torch.autograd.grad((separate * weights).sum(), readout)
+        grad_stacked = torch.autograd.grad((stacked * weights).sum(), readout)
+        for a, b in zip(grad_separate, grad_stacked):
+            np.testing.assert_allclose(b.numpy(), a.numpy(), atol=1e-12)
+
+    def test_training_is_the_same_for_any_heads_per_pass(self):
+        frames = lif_frames(5, seed=8)
+        states = {}
+        for per_pass in (1, 2, None):
+            model = toy_model(heads=("s0", "s1", "s2"))
+            with tempfile.TemporaryDirectory() as tmp:
+                init_path, out_path = Path(tmp) / "init.model", Path(tmp) / "out.model"
+                torch.save(model, init_path)
+                config = ShallowConfig(epochs=2, warmup_fraction=0.5, batch_size=2, patience=None, seed=5,
+                                       validate_each_epoch=False, heads_per_pass=per_pass)
+                record = train_shallow_ensemble(init_path, frames[:4], frames[4:], out_path, config,
+                                                log=lambda *_: None)
+                states[per_pass] = torch.load(out_path, weights_only=False).state_dict()
+            self.assertEqual(record["heads_per_pass"], per_pass or 3)
+        for per_pass in (2, None):
+            for name, value in states[1].items():
+                np.testing.assert_allclose(states[per_pass][name].numpy(), value.numpy(), atol=1e-10,
+                                           err_msg=f"{name}, {per_pass} heads per pass")
+
+
 @unittest.skipUnless(os.path.isfile(FOUNDATION_MODEL), "foundation model not available")
 class FoundationReconstructionTest(unittest.TestCase):
     """One forward + one VJP of MACE-OMAT-medium on an 8-atom LiF cell (~2 s)."""

@@ -83,7 +83,9 @@ baseline.
 | 1,536 | 33 (11) | 39 | 39 |
 
 Each rung runs once per seed set: `SEEDS=123,124,125`, `223,224,225` and
-`323,324,325`. At batch 16, with MACE dropping the last partial batch, every
+`323,324,325`. The 11 nodes after the baseline have their settings in
+`configs/shift_ladder/nodes/L<labels>-s<set>.env` and run on the owner's
+cluster (ADR-0007, 2026-12-03). At batch 16, with MACE dropping the last partial batch, every
 budget gives 3,060–3,170 optimiser steps per full fine-tune (no replay data),
 and 3,600–3,740 for every frozen-body head: each MHC head is updated on
 every batch, and the probe and the shallow heads see every batch. The

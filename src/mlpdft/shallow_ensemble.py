@@ -16,6 +16,11 @@ The first ``warmup_fraction`` of the epochs minimise the per-head force MSE
 ``mean_{k,c} (F_{k,c} - y_c)^2`` instead, so the heads fit the data before the
 spread is shaped by the NLL.  Energies are not used (energy weight 0).
 
+Every head sees every frame, so a step evaluates the frozen body ``K`` times.
+By default the ``K`` copies of a batch, one per head, go through the model as
+one larger batch (``heads_per_pass``), which gives the same forces as ``K``
+separate passes with fewer, larger GPU kernels.
+
 MACE's ``run_train`` optimises each head on its own loss, so this module runs
 its own loop.  The starting model is a MACE multi-head model produced by
 ``run_train`` without any optimisation step (same frozen body and random head
@@ -28,6 +33,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from copy import copy as shallow_copy
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -77,6 +83,65 @@ def head_forces(model, batch: dict[str, torch.Tensor], n_heads: int,
     return torch.stack(forces, dim=0)
 
 
+def head_copies(data: list, n_heads: int) -> list[list]:
+    """``data`` once per head: ``copies[k][i]`` is graph ``i`` assigned to head ``k``."""
+    copies = []
+    for head_index in range(n_heads):
+        heads = []
+        for graph in data:
+            copy = shallow_copy(graph)  # shares the tensors; AtomicData has no working clone()
+            copy.head = torch.full_like(graph.head, head_index)
+            heads.append(copy)
+        copies.append(heads)
+    return copies
+
+
+def stacked_head_forces(model, copies: list[list], chosen, heads: Sequence[int], device: str,
+                        training: bool, n_atoms: int) -> torch.Tensor:
+    """Forces of ``heads`` on graphs ``chosen`` from one pass; shape (len(heads), n_atoms, 3).
+
+    The batch holds one copy of each chosen graph per head, head-major, so the
+    force rows of head ``heads[j]`` are rows ``j * n_atoms`` to ``(j + 1) * n_atoms``.
+    Each copy has its own positions, so a single backward pass gives every
+    head's forces, the same as one pass per head.
+    """
+    batch = collate([copies[k][i] for k in heads for i in chosen], device)
+    out = model(batch, training=training, compute_force=True)
+    return out["forces"].reshape(len(heads), n_atoms, 3)
+
+
+class _HeadPasses:
+    """Forces of every head, ``per_pass`` heads per model pass (halved on a CUDA OOM)."""
+
+    def __init__(self, model, data: list, n_heads: int, per_pass: int | None, device: str, log=print):
+        self.model, self.data, self.n_heads, self.device, self.log = model, data, n_heads, device, log
+        self.per_pass = max(1, min(n_heads, per_pass or n_heads))
+        self.copies = head_copies(data, n_heads) if self.per_pass > 1 else None
+
+    def __call__(self, chosen, training: bool) -> torch.Tensor:
+        while True:
+            try:
+                return self._forces(chosen, training)
+            except torch.cuda.OutOfMemoryError:
+                if self.per_pass == 1:
+                    raise
+                self.per_pass = max(1, self.per_pass // 2)
+                torch.cuda.empty_cache()
+                self.log(f"[shallow-nll] CUDA out of memory: {self.per_pass} head(s) per pass from now on")
+
+    def _forces(self, chosen, training: bool) -> torch.Tensor:
+        if self.per_pass == 1:
+            return head_forces(self.model, collate([self.data[i] for i in chosen], self.device),
+                               self.n_heads, training)
+        n_atoms = sum(int(self.data[i].num_nodes) for i in chosen)
+        parts = [
+            stacked_head_forces(self.model, self.copies, chosen, range(start, min(start + self.per_pass, self.n_heads)),
+                                self.device, training, n_atoms)
+            for start in range(0, self.n_heads, self.per_pass)
+        ]
+        return torch.cat(parts, dim=0)
+
+
 @dataclass
 class ShallowConfig:
     epochs: int = 120
@@ -89,6 +154,9 @@ class ShallowConfig:
     eta_min: float = 1e-6
     seed: int = 123
     max_steps: int | None = None  # testing only: stop after this many optimiser steps
+    # Heads evaluated in one model pass (None: all). 1 is the original loop of
+    # one pass per head; the forces are the same either way.
+    heads_per_pass: int | None = None
     # False: fixed budget, no per-epoch validation and no early stopping; the
     # last epoch is the model (ADR-0004) and validation runs once at the end.
     validate_each_epoch: bool = True
@@ -110,20 +178,18 @@ def _freeze_body(model) -> list[torch.nn.Parameter]:
     return trainable
 
 
-def _batches(data: list, targets: list[torch.Tensor], batch_size: int,
-             order: np.ndarray, device: str):
+def _batches(targets: list[torch.Tensor], batch_size: int, order: np.ndarray, device: str):
     for start in range(0, len(order), batch_size):
         chosen = order[start:start + batch_size]
-        yield (collate([data[i] for i in chosen], device),
-               torch.cat([targets[i] for i in chosen]).to(device))
+        yield chosen, torch.cat([targets[i] for i in chosen]).to(device)
 
 
-def _evaluate(model, data, targets, n_heads, batch_size, device, eps) -> dict[str, Any]:
-    order = np.arange(len(data))
+def _evaluate(passes: _HeadPasses, targets, n_heads, batch_size, device, eps) -> dict[str, Any]:
+    order = np.arange(len(targets))
     nll_sum, sq_sum, var_sum, count = 0.0, 0.0, 0.0, 0
     head_sq = np.zeros(n_heads)
-    for batch, target in _batches(data, targets, batch_size, order, device):
-        pred = head_forces(model, batch, n_heads, training=False).detach()
+    for chosen, target in _batches(targets, batch_size, order, device):
+        pred = passes(chosen, training=False).detach()
         n = target.numel()
         nll_sum += float(ensemble_nll(pred, target, eps)) * n
         sq_sum += float(torch.sum((pred.mean(0) - target) ** 2))
@@ -161,6 +227,21 @@ def train_shallow_ensemble(init_model_path: str | Path, train_frames: Sequence[A
     as_tensor = lambda frames: [torch.tensor(np.asarray(a.arrays[FORCE_KEY], dtype=float),
                                              dtype=torch.get_default_dtype()) for a in frames]
     train_targets, valid_targets = as_tensor(train_frames), as_tensor(valid_frames)
+    train_passes = _HeadPasses(model, train_data, n_heads, config.heads_per_pass, device, log)
+    valid_passes = _HeadPasses(model, valid_data, n_heads, config.heads_per_pass, device, log)
+    if train_passes.per_pass > 1:
+        # The stacked pass must reproduce one pass per head before it is trusted.
+        model.eval()
+        first = np.arange(min(config.batch_size, len(train_data)))
+        stacked = train_passes(first, training=False).detach()
+        separate = head_forces(model, collate([train_data[i] for i in first], device),
+                               n_heads, training=False).detach()
+        scale = float(separate.abs().max()) or 1.0
+        mismatch = float((stacked - separate).abs().max()) / scale
+        if mismatch > 1e-4:
+            raise RuntimeError(f"stacked head pass differs from one pass per head (max rel. {mismatch:.2e})")
+        log(f"[shallow-nll] {train_passes.per_pass} heads per pass; "
+            f"matches one pass per head (max rel. diff {mismatch:.1e})")
 
     optimizer = torch.optim.Adam(trainable, lr=config.lr, amsgrad=True, weight_decay=0.0)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
@@ -178,8 +259,8 @@ def train_shallow_ensemble(init_model_path: str | Path, train_frames: Sequence[A
             order = rng.permutation(len(train_data))
             with timing.timed({"kind": "shallow_epoch", "epoch": epoch, "samples": len(train_data),
                                "heads": n_heads}):
-                for batch, target in _batches(train_data, train_targets, config.batch_size, order, device):
-                    pred = head_forces(model, batch, n_heads, training=True)
+                for chosen, target in _batches(train_targets, config.batch_size, order, device):
+                    pred = train_passes(chosen, training=True)
                     loss = per_head_mse(pred, target) if phase == "mse" else ensemble_nll(pred, target, config.eps)
                     optimizer.zero_grad(set_to_none=True)
                     loss.backward()
@@ -197,7 +278,7 @@ def train_shallow_ensemble(init_model_path: str | Path, train_frames: Sequence[A
                       "lr": optimizer.param_groups[0]["lr"]}
             if config.validate_each_epoch or last:
                 model.eval()
-                metrics = _evaluate(model, valid_data, valid_targets, n_heads,
+                metrics = _evaluate(valid_passes, valid_targets, n_heads,
                                     config.batch_size, device, config.eps)
                 record.update({f"valid_{k}": v for k, v in metrics.items()})
             history.append(record)
@@ -258,4 +339,5 @@ def train_shallow_ensemble(init_model_path: str | Path, train_frames: Sequence[A
         "final_valid": history[-1] if history else None,
         "best_valid_nll": best["nll"] if best["state"] is not None else None,
         "trainable_parameters": n_train,
+        "heads_per_pass": train_passes.per_pass,
     }

@@ -718,6 +718,15 @@ def parse_args() -> argparse.Namespace:
         help="Fraction of shallow-nll epochs trained with per-head force MSE before the NLL",
     )
     parser.add_argument(
+        "--shallow-heads-per-pass",
+        type=int,
+        default=0,
+        help=(
+            "Shallow-nll heads evaluated in one model pass (0: all, the default; "
+            "1: one pass per head). Same forces either way; halved on a CUDA OOM"
+        ),
+    )
+    parser.add_argument(
         "--shallow-patience",
         type=int,
         default=FROZEN_PATIENCE,
@@ -2287,6 +2296,7 @@ def _train_shallow_nll_arm(
         patience=options.shallow_patience,
         seed=options.seeds[0],
         validate_each_epoch=getattr(options, "validation", "epoch") == "epoch",
+        heads_per_pass=getattr(options, "shallow_heads_per_pass", 0) or None,
     )
     model_path = arm_dir / "models" / f"{name}.model"
     record = train_shallow_ensemble(
