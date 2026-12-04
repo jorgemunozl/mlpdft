@@ -9,6 +9,59 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Revised 2026-12-04 (follow-up node, 1,000 labels, seed set 1).** No rule
+> changes; the owner delegated these choices on 2026-12-04.
+>
+> 1. **The force-first trigger fired.** `committee-reinit` members averaged
+>    5.28 meV/Å on `test_timeblock` (limit 2.48), and all three failed the
+>    rule-1 screen: their training loss fell about 20-fold within two epochs
+>    around epochs 32–35, then stayed flat. The ablation `committee-forcefirst`
+>    therefore runs once, labelled, on its own node
+>    (`configs/shift_ladder/forcefirst.env`). Each member trains in two phases:
+>    - Phase 1: the member's random readout trains on the frozen body with
+>      forces only, on its own bootstrap. This is the probe recipe (freeze 6,
+>      forces weight 100, energy weight 0, lr 1e-3, the probe's epochs).
+>    - Phase 2: the full fine-tune exactly as `committee-reinit`, starting from
+>      the phase-1 model. The runner copies the phase-1 readout and scale/shift
+>      and refuses any other difference.
+>
+>    The energy reference is left as phase 1 leaves it (about 5.6 eV/atom
+>    off). The foundation-readout committee also starts about 3.1 eV/atom off
+>    (baseline log), and its forces are not disturbed.
+> 2. **Shallow ensemble: MACE's trainer runs the warm-up.** Two runs with this
+>    repository's own loop failed the warm-up screen:
+>    - the follow-up, with 30 warm-up epochs of 60: fall 45.9 %;
+>    - `shallow-restart-1000-s1`, a 60-epoch full-cosine warm-up and 30 NLL
+>      epochs from a fresh Adam: fall 16.7 %.
+>
+>    On the validation frames, their ensemble means reached 14.5 and
+>    13.6 meV/Å. MACE's trainer fits the MHC's identical four-head readout
+>    (same body, learning rate, batch and cosine) to 7.4–8.1 meV/Å per head,
+>    with a quarter of the frames per head. What remains different is the
+>    training loop: per-head MSE under AMSGrad here, MACE's force loss and
+>    trainer there.
+>
+>    Repair under rule 1 (`--shallow-warmup-trainer mace`): MACE's trainer runs
+>    the warm-up, the MHC recipe with every head on every frame, for the MHC's
+>    epochs. The NLL phase then starts from that model in this repository's
+>    loop, with a fresh Adam and a cosine from lr 5e-4, for half the warm-up's
+>    epochs: 120, 60, 30 and 20 at the four rungs.
+>    - Each head sees every frame as often as the probe, in batches holding
+>      about 4 of its frames, so it gets about 4 times the probe's optimiser
+>      updates at the compute of the own loop.
+>    - The warm-up is screened as a MACE run (10 %) and the NLL phase as before
+>      (0.05 nats). The 2× control of rule 3 applies if either fails.
+>    - The recipe is checked first at this node
+>      (`configs/shift_ladder/shallow_mace.env`), and the 11 remaining node
+>      files already carry it.
+> 3. **Stacking the heads in one pass gives no speed-up on an A40.** Four
+>    stacked heads ran out of memory, and two per pass took 200 s per epoch,
+>    the same as one per pass. Time estimates stay per head.
+> 4. These are repairs, set by the training-loss screens and the validation
+>    errors. The shallow runs' `test_timeblock` errors (14.9 and 14.0 meV/Å)
+>    were seen, but they set nothing. Neither shallow run is evidence about
+>    the method (rule 1); both stay archived in the results repository.
+
 > **Revised 2026-12-03 (repairs after the pipeline check).** No rule changes.
 > The baseline node (1,000 labels, seed set 1) is the pipeline check of rule
 > 10, and no replica number exists yet. The owner decided the repairs on

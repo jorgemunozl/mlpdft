@@ -265,6 +265,46 @@ def _check_reinitialised_readout(model, foundation, work_dir: Path, seed: int) -
     return record
 
 
+def _load_force_first_readout(model, phase1_path: Path, work_dir: Path) -> dict:
+    """committee-forcefirst: start the full fine-tune from the phase-1 model.
+
+    Phase 1 trained this member's random readout on the frozen foundation body
+    with forces only (the frozen-probe recipe). Its readout and scale/shift are
+    copied into the freshly configured model, and every other tensor must
+    already match, since the body is the foundation's in both. The fine-tune
+    therefore starts from exactly the phase-1 model.
+    """
+    source = torch.load(str(phase1_path), map_location="cpu", weights_only=False)
+    target_state, source_state = model.state_dict(), source.state_dict()
+    if set(target_state) != set(source_state):
+        raise RuntimeError(
+            "committee-forcefirst: phase-1 model has different tensors: "
+            f"{sorted(set(target_state) ^ set(source_state))[:5]}"
+        )
+    copied = []
+    with torch.no_grad():
+        for key, value in target_state.items():
+            other = source_state[key].to(device=value.device, dtype=value.dtype)
+            if other.shape != value.shape:
+                raise RuntimeError(f"committee-forcefirst: {key} shape {tuple(other.shape)} vs {tuple(value.shape)}")
+            if key.startswith(("readouts.", "scale_shift.")):
+                value.copy_(other)
+                copied.append(key)
+            elif value.is_floating_point():
+                if not torch.allclose(value, other, rtol=1e-5, atol=1e-7):
+                    raise RuntimeError(f"committee-forcefirst: {key} differs from the phase-1 model")
+            elif not torch.equal(value, other):
+                raise RuntimeError(f"committee-forcefirst: {key} differs from the phase-1 model")
+    if not any(key.startswith("readouts.") for key in copied):
+        raise RuntimeError("committee-forcefirst: no readout tensor copied from the phase-1 model")
+    record = {"phase1_model": str(phase1_path), "copied": copied,
+              "readout_sha256": _readout_fingerprint(model)}
+    (work_dir / "force_first_readout.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    print(f"[uq_compare] committee-forcefirst: readout and scale/shift from the force-only phase 1 "
+          f"({record['readout_sha256'][:12]}); every other tensor matches it")
+    return record
+
+
 def _foundation_argument(args):
     return next((item for item in args if hasattr(item, "readouts") and hasattr(item, "heads")), None)
 
@@ -292,6 +332,8 @@ def _checked_configure_model(*args, **kwargs):
     run_args = args[0] if args else kwargs.get("args")
     if getattr(run_args, "_uq_reinit_readout", False):
         _check_reinitialised_readout(model, _foundation_argument(args), Path(run_args.work_dir), run_args.seed)
+        if getattr(run_args, "_uq_readout_from", None):
+            _load_force_first_readout(model, Path(run_args._uq_readout_from), Path(run_args.work_dir))
     if getattr(run_args, "_uq_frozen_body", False):
         if run_args.freeze != FROZEN_BODY_LAYERS:
             raise RuntimeError(
@@ -729,7 +771,21 @@ def parse_args() -> argparse.Namespace:
         "--shallow-nll-lr",
         type=float,
         default=None,
-        help="Peak learning rate of the NLL phase with --shallow-nll-restart (default: the warm-up's)",
+        help=(
+            "Peak learning rate of the NLL phase with --shallow-nll-restart or "
+            "--shallow-warmup-trainer mace (default: the warm-up's)"
+        ),
+    )
+    parser.add_argument(
+        "--shallow-warmup-trainer",
+        choices=("own", "mace"),
+        default="own",
+        help=(
+            "Who trains the shallow-nll warm-up. 'own': this module's loop, per-head "
+            "force MSE. 'mace': MACE's own trainer, the MHC recipe (loss, optimiser, "
+            "batch, cosine over the warm-up) with every head on every frame; the NLL "
+            "phase then starts from that model with a fresh optimiser"
+        ),
     )
     parser.add_argument(
         "--shallow-heads-per-pass",
@@ -834,6 +890,7 @@ def parse_args() -> argparse.Namespace:
 ALL_ARMS = (
     "committee",
     "committee-reinit",
+    "committee-forcefirst",
     "snapshots",
     "multihead-bootstrap",
     "mhc",
@@ -1246,9 +1303,12 @@ def _run_training(
     energy_offset: dict[int, float] | None = None,
     warm_start_readout: bool = False,
     reinit_readout: bool = False,
+    readout_from: Path | None = None,
 ) -> Path:
     if multihead_files is not None and head_files is not None:
         raise ValueError("Pass either multihead_files (replay) or head_files (MHC)")
+    if readout_from is not None and not reinit_readout:
+        raise ValueError("readout_from replaces a re-initialised readout; pass reinit_readout=True")
     if reinit_readout:
         # Full fine-tune whose readout MACE leaves at its seeded random init.
         if freeze is not None or warm_start_readout or multihead_files or head_files:
@@ -1358,6 +1418,7 @@ def _run_training(
     mace_args.num_workers = options.num_workers
     mace_args._uq_warm_start_readout = bool(warm_start_readout)
     mace_args._uq_reinit_readout = bool(reinit_readout)
+    mace_args._uq_readout_from = str(readout_from) if readout_from is not None else None
 
     if multihead_files is not None:
         mace_args.multiheads_finetuning = True
@@ -1417,6 +1478,7 @@ def _run_training(
                 "patience": hyperparams.patience,
                 "warm_start_readout": bool(warm_start_readout),
                 "reinit_readout": bool(reinit_readout),
+                "readout_from": str(readout_from) if readout_from is not None else None,
             },
             indent=2,
         ),
@@ -2285,33 +2347,77 @@ def _train_shallow_nll_arm(
     name = "shallow_nll"
     arm_dir = run_root / name
     started = time.perf_counter()
-    with _skip_mace_optimisation():
+    head_files = {head: train_file for head in head_names}
+    lr = options.learning_rate if options.learning_rate is not None else FROZEN_LEARNING_RATE
+    warmup_trainer = getattr(options, "shallow_warmup_trainer", "own")
+    warmup_record: dict[str, Any] = {"trainer": warmup_trainer}
+    if warmup_trainer == "mace":
+        # MACE's trainer fits the heads exactly as it fits the MHC heads (same
+        # loss, optimiser, batch size and cosine), but every head sees every
+        # frame. The run sits next to the arm so the convergence check screens
+        # it like any MACE fine-tune.
+        warmup_epochs = min(epochs, int(round(options.shallow_warmup_fraction * epochs)))
+        nll_epochs = epochs - warmup_epochs
+        if warmup_epochs < 1 or nll_epochs < 1:
+            raise SystemExit(
+                f"--shallow-warmup-trainer mace needs at least one warm-up and one NLL "
+                f"epoch; got {warmup_epochs} and {nll_epochs} of {epochs}"
+            )
+        warmup_name = f"{name}_warmup"
+        warmup_dir = run_root / warmup_name
         init_model = _run_training(
             options,
-            f"{name}_init",
-            arm_dir / "init",
+            warmup_name,
+            warmup_dir,
             train_file,
             valid_file,
             test_file,
             options.seeds[0],
-            epochs,
-            head_files={head: train_file for head in head_names},
+            warmup_epochs,
+            head_files=head_files,
             freeze=FROZEN_BODY_LAYERS,
             foundation_filter_elements=False,
-            epochs=epochs,
+            epochs=warmup_epochs,
         )
-    _cleanup_checkpoints(arm_dir / "init")
+        _cleanup_checkpoints(warmup_dir)
+        arm_dir.mkdir(parents=True, exist_ok=True)  # the own path gets it from its init run
+        warmup_record.update({"epochs": warmup_epochs, "run": warmup_name, "model": str(init_model),
+                              "seconds": time.perf_counter() - started})
+        config_epochs, config_fraction, config_lr = nll_epochs, 0.0, options.shallow_nll_lr or lr
+        restart = False
+        loss = ("MACE force loss warm-up of every head (the MHC recipe on shared data), "
+                "then Gaussian NLL of force components")
+    else:
+        with _skip_mace_optimisation():
+            init_model = _run_training(
+                options,
+                f"{name}_init",
+                arm_dir / "init",
+                train_file,
+                valid_file,
+                test_file,
+                options.seeds[0],
+                epochs,
+                head_files=head_files,
+                freeze=FROZEN_BODY_LAYERS,
+                foundation_filter_elements=False,
+                epochs=epochs,
+            )
+        _cleanup_checkpoints(arm_dir / "init")
+        config_epochs, config_fraction, config_lr = epochs, options.shallow_warmup_fraction, lr
+        restart = getattr(options, "shallow_nll_restart", False)
+        loss = "per-head force MSE warm-up, then Gaussian NLL of force components"
     config = ShallowConfig(
-        epochs=epochs,
-        warmup_fraction=options.shallow_warmup_fraction,
-        lr=options.learning_rate if options.learning_rate is not None else FROZEN_LEARNING_RATE,
+        epochs=config_epochs,
+        warmup_fraction=config_fraction,
+        lr=config_lr,
         batch_size=options.batch_size,
         eps=NLL_VARIANCE_EPS,
         patience=options.shallow_patience,
         seed=options.seeds[0],
         validate_each_epoch=getattr(options, "validation", "epoch") == "epoch",
         heads_per_pass=getattr(options, "shallow_heads_per_pass", 0) or None,
-        nll_restart=getattr(options, "shallow_nll_restart", False),
+        nll_restart=restart,
         nll_lr=getattr(options, "shallow_nll_lr", None),
     )
     model_path = arm_dir / "models" / f"{name}.model"
@@ -2334,7 +2440,8 @@ def _train_shallow_nll_arm(
             "freeze": FROZEN_BODY_LAYERS,
             "foundation_filter_elements": False,
             "energy_weight": 0.0,
-            "loss": "per-head force MSE warm-up, then Gaussian NLL of force components",
+            "warmup": warmup_record,
+            "loss": loss,
         }
     )
     (arm_dir / "shallow_nll_record.json").write_text(
@@ -2452,6 +2559,7 @@ def _evaluate_llpr(
 ENSEMBLE_ARM_METHODS = {
     "committee": "independent_committee",
     "committee-reinit": "reinit_committee",
+    "committee-forcefirst": "forcefirst_committee",
     "snapshots": "warm_snapshots",
     "multihead-bootstrap": "multihead_bootstrap",
     "mhc": "frozen_mhc",
@@ -2464,7 +2572,12 @@ ENSEMBLE_ARM_METHODS = {
 COMMITTEE_ARMS = {
     "committee": ("independent_seed_{seed}", False),
     "committee-reinit": ("reinit_seed_{seed}", True),
+    # ADR-0009 ablation (trigger of 2026-12-03): the random readout first trains
+    # on the frozen body with forces only (the probe recipe), then the member
+    # fine-tunes in full exactly as committee-reinit.
+    "committee-forcefirst": ("forcefirst_seed_{seed}", True),
 }
+FORCE_FIRST_ARM = "committee-forcefirst"
 
 
 def _train_committee(
@@ -2499,6 +2612,27 @@ def _train_committee(
         run_dir = run_root / name
         member_train_file = bootstrap[f"committee_seed_{seed}"] if options.bootstrap_committee else train_file
         started = time.perf_counter()
+        phase1: dict[str, Any] | None = None
+        if arm == FORCE_FIRST_ARM:
+            phase1_name = f"forcefirst_probe_seed_{seed}"
+            phase1_dir = run_root / phase1_name
+            phase1_epochs = options.smoke_epochs if getattr(options, "smoke_test", False) else options.probe_epochs
+            phase1_model = _run_training(
+                options,
+                phase1_name,
+                phase1_dir,
+                member_train_file,
+                valid_file,
+                test_file,
+                seed,
+                phase1_epochs,
+                freeze=FROZEN_BODY_LAYERS,
+                foundation_filter_elements=False,
+                epochs=phase1_epochs,
+            )
+            _cleanup_checkpoints(phase1_dir)
+            phase1 = {"name": phase1_name, "model": str(phase1_model), "epochs": phase1_epochs,
+                      "seconds": time.perf_counter() - started}
         model_path = _run_training(
             options,
             name,
@@ -2509,21 +2643,31 @@ def _train_committee(
             seed,
             options.epochs,
             reinit_readout=reinit,
+            readout_from=Path(phase1["model"]) if phase1 else None,
         )
         elapsed = time.perf_counter() - started
         _cleanup_checkpoints(run_dir)
         members.append((name, model_path, None))
+        if phase1:
+            readout_init = f"force-only pre-training on the frozen body ({phase1['epochs']} epochs, probe recipe)"
+        else:
+            readout_init = "random (member seed)" if reinit else "foundation"
         record = {
             "name": name,
             "arm": arm,
             "seconds": elapsed,
             "model": str(model_path),
             "train_file": str(member_train_file),
-            "readout_init": "random (member seed)" if reinit else "foundation",
+            "readout_init": readout_init,
         }
         if reinit:
             record["initial_readout_sha256"] = json.loads(
                 (run_dir / "initial_readout.json").read_text(encoding="utf-8")
+            )["readout_sha256"]
+        if phase1:
+            record["phase1"] = phase1
+            record["phase1_readout_sha256"] = json.loads(
+                (run_dir / "force_first_readout.json").read_text(encoding="utf-8")
             )["readout_sha256"]
         records.append(record)
     if reinit:
@@ -2613,7 +2757,7 @@ def main() -> None:
             "--warm-start-readout is force-only: pass --energy-weight 0. The "
             "foundation readout uses a different E0 reference from the QE data."
         )
-    if {"committee", "committee-reinit"} & set(arms) and len(options.seeds) != 3:
+    if set(COMMITTEE_ARMS) & set(arms) and len(options.seeds) != 3:
         raise SystemExit("The committee arms require exactly three --seeds")
     if (
         "multihead-bootstrap" in arms
@@ -2627,6 +2771,8 @@ def main() -> None:
         raise SystemExit("--shallow-heads must be at least 2")
     if not 0.0 <= options.shallow_warmup_fraction <= 1.0:
         raise SystemExit("--shallow-warmup-fraction must be in [0, 1]")
+    if options.shallow_warmup_trainer == "mace" and options.shallow_nll_restart:
+        raise SystemExit("--shallow-nll-restart is for the own warm-up; the mace warm-up always restarts")
     if "llpr" in arms and "frozen-probe" not in arms and options.llpr_model is None:
         raise SystemExit("The llpr arm needs the frozen-probe arm or --llpr-model")
     if not 0.0 < options.mhc_overlap <= 1.0:

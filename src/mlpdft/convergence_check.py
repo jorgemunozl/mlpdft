@@ -25,6 +25,9 @@ cycle. The rules, fixed before any design-C result:
    10 % ratio of mean squares. Its MSE warm-up gets the 10 % rule as well
    (added 2026-12-03, after the follow-up node's heads were still improving
    by ~19 % over the last 10 warm-up epochs while the NLL phase passed).
+   With ``--shallow-warmup-trainer mace`` the warm-up is its own MACE run
+   (``shallow_nll_warmup``) and gets the same 10 % screen as any MACE
+   fine-tune.
 2. **Snapshot members, on held-out frames.** The last member's force RMSE on
    the in-distribution reference set may be at most 5 % below the previous
    member's. A larger fall means the convergence trend of exp-02 survived the

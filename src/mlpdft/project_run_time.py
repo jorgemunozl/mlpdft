@@ -176,7 +176,7 @@ def measure(records: list[dict]) -> dict:
             "overhead": dict(overhead), "setup": setup}
 
 
-TRAIN_JOBS = {"committee": 3, "committee-reinit": 3, "snapshots": 1, "mhc": 1, "frozen-probe": 1, "shallow-nll": 1}
+TRAIN_JOBS = {"committee": 3, "committee-reinit": 3, "committee-forcefirst": 6, "snapshots": 1, "mhc": 1, "frozen-probe": 1, "shallow-nll": 1}
 
 
 def project(measured: dict, smoke: Settings, target: Settings, data: Data) -> dict[str, dict[str, float]]:
@@ -196,8 +196,10 @@ def project(measured: dict, smoke: Settings, target: Settings, data: Data) -> di
         train = llpr = forces = 0.0
         evaluations = graph_builds = 0
         for arm in arms:
-            if arm in ("committee", "committee-reinit"):
+            if arm in ("committee", "committee-reinit", "committee-forcefirst"):
                 train += 3 * target.epochs * target.labels * (rate.get("full") or 0.0)
+                if arm == "committee-forcefirst":  # each member's force-only phase 1
+                    train += 3 * target.probe_epochs * target.labels * (rate.get("probe") or 0.0)
                 evaluations, graph_builds = evaluations + 3, graph_builds + 1
             elif arm == "snapshots":
                 snapshot_epochs = snapshot_schedule(target.epochs, target.snapshot_count,
