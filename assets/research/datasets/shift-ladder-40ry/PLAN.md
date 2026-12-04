@@ -101,6 +101,13 @@ the pilot with Andersen `nraise = 50` before spending stage 3.
 The production burn-in is the longer of 1,000 steps and the point where the
 pilot energy reaches its plateau.
 
+> **Outcome 2026-12-04.** Neither pilot passes as written: Andersen runs at
+> 319 K, and both raise the drift warning. Stage 3 uses SVR instead of the
+> Andersen `nraise = 50` rerun, as a documented deviation. The ADR-0008 note
+> of 2026-12-04 records it, together with a pooled temperature check on the 6
+> SVR runs and the replica split (calibration s101, s103, s104; test s105,
+> s106, s107). Inputs: `assets/quantum_expresso/campaign-2026-11/stage3_replicas_bulk_LiF/`.
+
 ### Acceptance of stage 2
 
 ```bash

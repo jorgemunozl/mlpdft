@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-11-21
-revised: 2026-11-21
+revised: 2026-12-04
 phase: 2
 owner: jorge
 supersedes: —
@@ -12,6 +12,35 @@ superseded_by: —
 > request, new jobs use the repository's pseudopotential files rather than
 > the cluster copies. A preflight reproduction check replaces the earlier
 > requirement that checksums match the old runs.
+
+> **Note 2026-12-04: stage 1 outcome, and a deviation.** Neither pilot passes
+> the stage 1 rule in the plan as written (2,000 steps analysed after a
+> 1,000-step burn-in):
+> - **Andersen** fails on temperature (mean 319.4 K) and raises the drift
+>   warning.
+> - **SVR** (stochastic velocity rescaling) meets the temperature rule
+>   (297.5 K) and the inertial-motion rule (MSD exponent 1.99). Its energy
+>   decorrelates about 5× faster (τ 16–19 against 80–159 steps). It raises the
+>   drift warning: its temperature rose about 36 K over the run, 2.3–3.0
+>   block-bootstrap standard errors. The warning fires for any trend above half
+>   the energy's standard deviation, a low bar on a 1 ps run.
+>
+> The rule's fallback, an Andersen `nraise = 50` pilot, would cost another day
+> plus the queue, and stronger collisions make the motion less inertial. The
+> owner delegated the choice; SVR is used for stage 3 (5 replicas, seeds
+> 103–107, `nraise = 100`, inputs otherwise identical to the SVR pilot). This
+> is a deviation from the pre-registered rule.
+>
+> Safeguard, fixed before any replica runs. Pooled over the 6 SVR runs (pilot
+> and 5 replicas, 12,000 analysed steps), the mean temperature must lie within
+> 300 ± 10 K, and the temperature trend must stay below 2 block-bootstrap
+> standard errors. If either fails, the replicas are reported with that caveat,
+> and their use is revisited before any calibration or test result is read.
+>
+> Split, fixed now. Calibration uses s101 (the SVR pilot, the only replica
+> already inspected), s103 and s104; test uses s105, s106 and s107. The
+> Andersen pilot (s102) stays a spare in-distribution set. Analysis:
+> artifacts folder `qe-campaign-2026-11-stages0-2/`.
 
 # ADR-0008: 40 Ry labels only, and an MD protocol that decorrelates
 
