@@ -56,6 +56,8 @@ Send me `qe_campaign_results.tar.gz`.
 
 ## Second batch: 5 bulk replicas (stage 3)
 
+Standalone version with checks: `assets/runs/run_qe_stage3.md`.
+
 5 jobs, about 21 h each if they run in parallel (30 h limit). Same settings,
 same `config.env`.
 
