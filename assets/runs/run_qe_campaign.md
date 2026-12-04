@@ -53,3 +53,28 @@ tar czf qe_campaign_results.tar.gz stage0_preflight stage1_pilot stage2_cutoff
 ```
 
 Send me `qe_campaign_results.tar.gz`.
+
+## Second batch: 5 bulk replicas (stage 3)
+
+Standalone version with checks: `assets/runs/run_qe_stage3.md`.
+
+5 jobs, about 21 h each if they run in parallel (30 h limit). Same settings,
+same `config.env`.
+
+```bash
+cd mlpdft
+git pull
+cd assets/quantum_expresso/campaign-2026-11
+./submit.sh stage3_replicas_bulk_LiF
+```
+
+Nothing else to check: these jobs do not wait for a preflight. If a job stops
+early or runs out of time, send me its `pw.out` and `slurm.e*` files.
+
+When `squeue -u $USER` shows no jobs left:
+
+```bash
+tar czf qe_stage3_results.tar.gz stage3_replicas_bulk_LiF
+```
+
+Send me `qe_stage3_results.tar.gz`.
