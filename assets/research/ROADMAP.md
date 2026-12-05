@@ -11,8 +11,9 @@ owner: jorge
 At equal label budget, with measured compute cost, determine which of three
 ensemble-based uncertainty-quantification strategies for a fine-tuned MACE
 foundation potential best ranks held-out DFT error within chemically distinct
-Li–F environments, stays calibrated, and selects informative DFT configurations
-more efficiently than random sampling.
+Li–F environments and stays calibrated. Selecting DFT configurations by
+uncertainty (Phase 4) is deferred to a follow-up paper
+([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)).
 
 The Li–F data is a controlled testbed. The paper does not claim a transport,
 SEI-formation, or electrochemical result.
@@ -111,6 +112,9 @@ better UQ unless it predicts larger error.
 
 ## Phase 4 — Active-learning evaluation
 
+> **Deferred 2026-12-05** to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)).
+> Kept below as the starting point for that study.
+
 Primary evidence is a **retrospective** AL simulation on the existing labeled
 pool: hide labels from the acquisition rule, acquire in rounds, retrain, and
 measure held-out error against cumulative labels. This compares acquisition
@@ -152,7 +156,7 @@ sanity check on the potential, not a second research thrust.
 Pre-register before Phase 3:
 
 - the primary metric (within-environment ranking and calibration);
-- the AL comparison (area under the label-efficiency curve versus random);
+- the AL comparison (area under the label-efficiency curve versus random), in the follow-up paper;
 - the minimum effect size worth claiming;
 - the stopping rule and the negative-result branch.
 
@@ -161,7 +165,7 @@ Report:
 
 - locked-test force/energy errors and calibration by environment;
 - within-environment Spearman/AULC and risk–coverage by arm;
-- AL curves versus cumulative labels for each arm and random;
+- AL curves versus cumulative labels for each arm and random (follow-up paper);
 - cost per arm;
 - tier-0 anchor result;
 - B/salt transfer results, if included, reported separately and never pooled

@@ -326,6 +326,8 @@ cell term.
 
 - The retrospective active-learning loop (charter question 3). It gets its own
   pre-registration in `experiments/exp-04-active-learning/` before it runs.
+  *Note 2026-12-05:* deferred to a follow-up paper
+  ([ADR-0010](ADR-0010-active-learning-deferred.md)).
 - Ensemble-diversity diagnostics. They are reported and discussed, not used as
   gates (ADR-0007, revision of 2026-11-27, on the design-C branch).
 

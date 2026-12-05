@@ -9,6 +9,10 @@ superseded_by: —
 
 # ADR-0002: MHC is a fixed-budget arm, not an acquisition model
 
+> **Note 2026-12-05.** Paper 1 has no AL loop
+> ([ADR-0010](ADR-0010-active-learning-deferred.md)). The fixed-budget role of
+> the MHC stands; the loop rules below apply to the follow-up paper.
+
 ## Context
 
 The active-learning loop retrains at small budgets: a 30-frame seed and

@@ -12,9 +12,10 @@ We compare three ensemble-based uncertainty-quantification strategies for a
 fine-tuned MACE foundation potential — an independent fine-tuning committee,
 warm-restart snapshots, and a shared-body multi-head committee trained with the
 foundation body frozen — against two cheap last-layer baselines (LLPR and an
-NLL-trained shallow ensemble), on whether they rank held-out DFT error, stay
-calibrated as the data move away from the bulk LiF training distribution, and
-select informative DFT configurations more efficiently than random sampling.
+NLL-trained shallow ensemble), on whether they rank held-out DFT error and
+stay calibrated as the data move away from the bulk LiF training
+distribution. Active-learning acquisition is deferred to a follow-up paper
+([ADR-0010](decisions/ADR-0010-active-learning-deferred.md), 2026-12-05).
 
 ## Why this system
 
@@ -43,10 +44,11 @@ quality and label efficiency, not about a battery property.
    environment), not only when the sets are pooled?
 2. Which arm is best calibrated in distribution, and how does its calibration
    degrade along the shift?
-3. Does uncertainty-driven acquisition beat random acquisition at equal label
+3. *Deferred to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)):* does
+   uncertainty-driven acquisition beat random acquisition at equal label
    budget on held-out DFT error?
 4. What is the cost–accuracy tradeoff, in GPU-hours per retrain and per
-   acquisition cycle?
+   pool inference?
 
 ## Scope
 
@@ -90,7 +92,6 @@ We will claim:
 
 - a measured ranking of the arms on within-environment error
   discrimination, calibration, and risk–coverage;
-- a measured label-efficiency comparison against random acquisition;
 - a measured cost–accuracy tradeoff that includes the zero-fine-tune
   (frozen-body) operating point;
 - a negative result, stated as such, if the arms do not separate.

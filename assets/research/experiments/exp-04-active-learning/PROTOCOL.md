@@ -1,10 +1,15 @@
 ---
-status: active
+status: superseded
 date: 2026-11-04
 owner: jorge
 ---
 
 # Active-Learning Protocol — Retrospective UQ Comparison
+
+> **Superseded for paper 1 (2026-12-05).** This v3 protocol predates design C
+> (its pool spans three environments). Active learning is deferred to a
+> follow-up paper ([ADR-0010](../../decisions/ADR-0010-active-learning-deferred.md)),
+> which needs its own pre-registration.
 
 **Date:** 2026-11-04
 **Status:** pre-registration v3 — fixes arms, loop design, acquisition, budgets,

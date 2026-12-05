@@ -128,7 +128,9 @@ Arms are compared pairwise on the same frames.
 3. **Seed sets 2 and 3** for every rung.
 4. **Evaluation-only rerun** when the replicas arrive: calibration, the
    in-distribution test set, and the leakage comparison.
-5. **Retrospective active learning** (charter Q3).
+5. **Retrospective active learning** (charter Q3): *deferred to a follow-up
+   paper, not part of paper 1 ([ADR-0010](../decisions/ADR-0010-active-learning-deferred.md), 2026-12-05).*
+   The earlier plan, kept for reference:
    - Start from 100 bulk frames.
    - The pool holds the rest of `train_pool` plus half of each shift set; the
      other halves are kept for testing.
