@@ -19,7 +19,7 @@ from mace import modules
 FOUNDATION_MODEL = "/home/jorge/project/mlpdft/src/mlpdft/outputs/mace_omat_medium/mace_omat_medium.model"
 
 
-def toy_model(heads=("h0", "h1", "h2"), seed=0):
+def toy_model(heads=("h0", "h1", "h2"), seed=0, distance_transform="None"):
     torch.manual_seed(seed)
     torch.set_default_dtype(torch.float64)
     n_heads = len(heads)
@@ -44,6 +44,7 @@ def toy_model(heads=("h0", "h1", "h2"), seed=0):
         heads=list(heads),
         atomic_inter_scale=[0.8 + 0.2 * k for k in range(n_heads)],
         atomic_inter_shift=[0.05 * k for k in range(n_heads)],
+        distance_transform=distance_transform,
     )
     return model.double()
 

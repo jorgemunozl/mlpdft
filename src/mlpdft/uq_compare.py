@@ -273,6 +273,13 @@ def _load_force_first_readout(model, phase1_path: Path, work_dir: Path) -> dict:
     copied into the freshly configured model, and every other tensor must
     already match, since the body is the foundation's in both. The fine-tune
     therefore starts from exactly the phase-1 model.
+
+    The Agnesi distance transform's fixed buffers are copied too. MACE's
+    ``load_foundations_elements`` leaves them at the defaults of the installed
+    ASE, while the frozen-body path copies the foundation's. The two
+    covalent-radii tables differ only for Z = 97-118 (0.2 against 2.0 A), so Li
+    and F distances are unaffected; copying keeps the start exactly phase 1
+    (smoke run 2026-12-05).
     """
     source = torch.load(str(phase1_path), map_location="cpu", weights_only=False)
     target_state, source_state = model.state_dict(), source.state_dict()
@@ -287,7 +294,7 @@ def _load_force_first_readout(model, phase1_path: Path, work_dir: Path) -> dict:
             other = source_state[key].to(device=value.device, dtype=value.dtype)
             if other.shape != value.shape:
                 raise RuntimeError(f"committee-forcefirst: {key} shape {tuple(other.shape)} vs {tuple(value.shape)}")
-            if key.startswith(("readouts.", "scale_shift.")):
+            if key.startswith(("readouts.", "scale_shift.", "radial_embedding.distance_transform.")):
                 value.copy_(other)
                 copied.append(key)
             elif value.is_floating_point():

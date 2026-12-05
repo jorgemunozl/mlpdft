@@ -740,6 +740,25 @@ class ForceFirstCommitteeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "differs from the phase-1 model"):
                 uc._load_force_first_readout(toy_model(heads=("Default",), seed=0), path, Path(tmp))
 
+    def test_phase1_distance_transform_is_copied(self):
+        # MACE leaves the Agnesi transform at ASE's defaults; the frozen-body
+        # phase 1 has the foundation's radii, which differ for Z = 97-118.
+        from copy import deepcopy
+
+        import mlpdft.uq_compare as uc
+
+        configured = toy_model(heads=("Default",), seed=0, distance_transform="Agnesi")
+        phase1 = deepcopy(configured)
+        key = "radial_embedding.distance_transform.covalent_radii"
+        with torch.no_grad():
+            phase1.radial_embedding.distance_transform.covalent_radii[97:] = 0.2
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "phase1.model"
+            torch.save(phase1, path)
+            record = uc._load_force_first_readout(configured, path, Path(tmp))
+            self.assertIn(key, record["copied"])
+            self.assertTrue(torch.equal(configured.state_dict()[key], phase1.state_dict()[key]))
+
 
 class ShallowWarmupTrainerTests(unittest.TestCase):
     def _arm(self, trainer, epochs=90, fraction=0.6667, nll_lr=5e-4):
