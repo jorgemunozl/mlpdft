@@ -9,6 +9,24 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Revised 2026-12-05 (outcome of the repair checks, 1,000 labels, seed set
+> 1).** No rule changes. Both runs ran on rented A40s; results are in the
+> results repository (`shallow-mace-1000-s1`, `forcefirst-1000-s1`).
+>
+> 1. **Shallow ensemble, MACE's trainer for the warm-up** (commit 84d7ed9):
+>    both screens pass. The warm-up's training loss fell 7.6 % over its last
+>    quarter (limit 10 %), and the NLL fell 0.008 nats per force component
+>    (limit 0.05). The recipe of the 2026-12-04 note stands, and the 11 node
+>    files already carry it. The arm group took 310 min on the A40.
+> 2. **`committee-forcefirst`** (commit 8216047, which copies the Agnesi
+>    distance transform from phase 1): all six models pass the screen
+>    (falls of 4.4–6.5 %). It is reported once, as the labelled ablation
+>    planned on 2026-12-03. The `committee` arm of the 11 nodes is unchanged.
+> 3. Both runs' `test_timeblock` numbers were seen (rule 10: pipeline check;
+>    they set nothing): force-first members' mean force RMSE 2.76 meV/Å,
+>    error correlation between members 0.89; shallow ensemble 4.7 meV/Å,
+>    raw 1σ coverage 0.76.
+
 > **Revised 2026-12-04 (follow-up node, 1,000 labels, seed set 1).** No rule
 > changes; the owner delegated these choices on 2026-12-04.
 >
