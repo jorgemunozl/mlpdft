@@ -4,9 +4,13 @@
 #   sbatch --account=<account> --partition=<gpu partition> \
 #     --export=ALL,NODE_ENV=configs/shift_ladder/nodes/L500-s1.env,RUN_ID=L500-s1 \
 #     scripts/slurm_shift_ladder.sbatch
-# Needs internet on the compute node (uv packages, the private dataset, the
-# results upload) and a Hugging Face token in ~/.hf_token (chmod 600). The
-# token is read into the environment here and never printed.
+# Runs offline by default (OFFLINE=1): compute nodes need no internet, but
+# scripts/stage_offline.sh must have run once on the login node, and results
+# are uploaded afterwards with scripts/upload_results.sh. Pass OFFLINE=0 in
+# --export on a cluster whose compute nodes have internet: the job then
+# downloads and uploads by itself with the token in ~/.hf_token (chmod 600),
+# which is read into the environment here and never printed. SETUP_ONLY=1
+# stops after install, dataset and splits (a quick check of the staging).
 #SBATCH --job-name=shift-ladder
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -20,10 +24,14 @@ set -euo pipefail
 : "${RUN_ID:?pass RUN_ID with --export}"
 cd "${SLURM_SUBMIT_DIR:?submit from the repository root}"
 [ -f scripts/run_shift_ladder.sh ] || { echo "submit from the repository root" >&2; exit 2; }
-token_file=${HF_TOKEN_FILE:-$HOME/.hf_token}
-[ -r "$token_file" ] || { echo "missing $token_file (Hugging Face token)" >&2; exit 2; }
-HF_TOKEN=$(<"$token_file")
-export HF_TOKEN
+OFFLINE=${OFFLINE:-1}
+export OFFLINE
+if [ "$OFFLINE" != 1 ]; then
+  token_file=${HF_TOKEN_FILE:-$HOME/.hf_token}
+  [ -r "$token_file" ] || { echo "missing $token_file (Hugging Face token)" >&2; exit 2; }
+  HF_TOKEN=$(<"$token_file")
+  export HF_TOKEN
+fi
 # uv in the user's home if the cluster has none (one-time download).
 if ! command -v uv >/dev/null && [ -x "$HOME/.local/bin/uv" ]; then
   export PATH="$HOME/.local/bin:$PATH"
@@ -38,6 +46,6 @@ if [ -z "${DEADLINE_MINUTES:-}" ]; then
     export DEADLINE_MINUTES
   fi
 fi
-echo "job $SLURM_JOB_ID on $(hostname): $NODE_ENV as $RUN_ID, commit $(git rev-parse --short HEAD), deadline ${DEADLINE_MINUTES:-none} min"
+echo "job $SLURM_JOB_ID on $(hostname): $NODE_ENV as $RUN_ID, commit $(git rev-parse --short HEAD), deadline ${DEADLINE_MINUTES:-none} min, offline ${OFFLINE}, setup only ${SETUP_ONLY:-0}"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
 exec bash scripts/run_shift_ladder.sh

@@ -12,6 +12,11 @@
 #   DEADLINE_MINUTES  start no new step after this many minutes and stop a step
 #                     that would run past it; finished groups stay uploaded
 #   RUN_ID            name of the run folder and of its folder in RESULTS_REPO
+#   OFFLINE=1         for hosts without internet: no package, dataset or model
+#                     download (stage them first with scripts/stage_offline.sh)
+#                     and no upload (run scripts/upload_results.sh afterwards)
+#   STAGED_DATA_DIR   staged dataset for OFFLINE=1 (default staged/data-<DATA_REVISION>)
+#   SETUP_ONLY=1      stop after install, dataset and splits; no GPU needed
 set -euo pipefail
 report() { printf '::orx:: %s\n' "$1"; }
 timing() { printf '[timing] %s\n' "$1"; }
@@ -27,7 +32,14 @@ data="$root/data"
 mkdir -p "$root" "$data"
 exec > >(tee -a "$root/run.log") 2>&1
 export PYTHONUNBUFFERED=1
-: "${HF_TOKEN:?HF_TOKEN must be set (private dataset, model and results)}"
+offline=${OFFLINE:-0}
+setup_only=${SETUP_ONLY:-0}
+if [[ $offline == 1 ]]; then
+  export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
+  printf 'offline mode: no downloads or uploads; results stay in %s/train\n' "$root"
+else
+  : "${HF_TOKEN:?HF_TOKEN must be set (private dataset, model and results)}"
+fi
 deadline=${DEADLINE_MINUTES:-0}
 printf 'run %s (%s): %s labels, seeds %s, arm groups: %s, deadline %s min\n' \
   "$run_id" "$node_env" "$LABELS" "$SEEDS" "$ARM_GROUPS" "$deadline"
@@ -55,7 +67,9 @@ run_step() {  # run_step <label> <command...>: the command's status; 124 at the 
 }
 
 report '{"phase":"install"}'
-if command -v uv >/dev/null; then
+if command -v uv >/dev/null && [[ $offline == 1 ]]; then
+  uv sync --locked --no-dev --offline
+elif command -v uv >/dev/null; then
   uv sync --locked --no-dev
 else
   printf '%s\n' 'uv unavailable: using venv/pip; pip does not reproduce uv.lock.'
@@ -64,15 +78,32 @@ else
   .venv/bin/python -m pip install -q .
 fi
 py="$PWD/.venv/bin/python"
-"$py" -c "import torch; assert torch.cuda.is_available(), 'no CUDA device'; p = torch.cuda.get_device_properties(0); print(f'GPU: {p.name}, {p.total_memory / 2**30:.0f} GiB, torch {torch.__version__}')"
+if [[ $setup_only == 1 ]]; then
+  "$py" -c "import torch; print(f'torch {torch.__version__}, CUDA available: {torch.cuda.is_available()} (not required with SETUP_ONLY=1)')"
+else
+  "$py" -c "import torch; assert torch.cuda.is_available(), 'no CUDA device'; p = torch.cuda.get_device_properties(0); print(f'GPU: {p.name}, {p.total_memory / 2**30:.0f} GiB, torch {torch.__version__}')"
+fi
+if [[ $offline == 1 ]]; then
+  "$py" -c "from mlpdft.constants import MODEL_REGISTRY as R; p = R['mace_omat_medium'].path; assert p.is_file(), f'foundation model missing: {p} (run scripts/stage_offline.sh on the login node)'; print(f'foundation model: {p}')"
+fi
 
 report '{"phase":"download"}'
-"$py" - "$data" <<'EOF'
+if [[ $offline == 1 ]]; then
+  staged=${STAGED_DATA_DIR:-$PWD/staged/data-$DATA_REVISION}
+  [[ -f $staged/manifest.json ]] || { printf 'no staged dataset at %s: run scripts/stage_offline.sh on the login node\n' "$staged"; exit 2; }
+  if [[ -f $staged/STAGED_REVISION ]] && ! grep -q " $DATA_REVISION\$" "$staged/STAGED_REVISION"; then
+    printf 'staged dataset %s is not DATA_REVISION %s\n' "$staged" "$DATA_REVISION"; exit 2
+  fi
+  cp -a "$staged/." "$data/"
+  printf 'dataset copied from %s\n' "$staged"
+fi
+"$py" - "$data" "$offline" <<'EOF'
 import hashlib, json, os, sys
 from huggingface_hub import snapshot_download
 data = sys.argv[1]
-snapshot_download(repo_id=os.environ["DATA_REPO"], repo_type="dataset",
-                  revision=os.environ["DATA_REVISION"], local_dir=data)
+if sys.argv[2] != "1":
+    snapshot_download(repo_id=os.environ["DATA_REPO"], repo_type="dataset",
+                      revision=os.environ["DATA_REVISION"], local_dir=data)
 manifest = json.load(open(os.path.join(data, "manifest.json")))
 for name, meta in manifest["sets"].items():
     digest = hashlib.sha256(open(os.path.join(data, f"{name}.extxyz"), "rb").read()).hexdigest()
@@ -108,8 +139,16 @@ for name, out, key in (("test_timeblock", "uqc_test", "UQC_TEST_FRAMES"),
     print(f"runner {out}: {len(frames)} frames from {name}")
 EOF
 timing "{\"kind\":\"setup\",\"seconds\":$SECONDS}"
+if [[ $setup_only == 1 ]]; then
+  printf 'setup only: OK (environment, foundation model, dataset and splits ready in %s); no training\n' "$data"
+  exit 0
+fi
 
 upload() {  # upload <local folder> <folder in RESULTS_REPO>
+  if [[ $offline == 1 ]]; then
+    printf 'offline: upload of %s skipped; run scripts/upload_results.sh %s on the login node\n' "$1" "$run_id"
+    return 0
+  fi
   "$py" - "$1" "$2" <<'EOF'
 import os, sys
 from huggingface_hub import HfApi
