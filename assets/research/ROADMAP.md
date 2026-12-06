@@ -138,16 +138,19 @@ result.
 
 ## Phase 5 — Tier-0 physical anchor
 
-One static check, no new DFT by default:
+One static check, no new DFT by default (revised 2026-12-05; see the charter):
 
-- build Li vacancy and Li interstitial cells in bulk LiF (3×3×3, cross-checked
-  at 2×2×2);
-- evaluate the fine-tuned MACE potential;
-- compare formation energies with the published values (≈0.76 eV vacancy,
-  ≈1.73 eV interstitial).
+- build the neutral bound Schottky pair, the Li and F vacancies, the
+  tetrahedral Li interstitial and the bound and isolated Frenkel pairs in bulk
+  LiF (3×3×3, cross-checked at 2×2×2) with `src/mlpdft/utils/defect_check.py`;
+- evaluate the fine-tuned MACE potentials (the committee members of one node,
+  zero-shot MACE-OMAT-0, optionally one model per arm), about 15–30 min on one
+  A40, at the evaluation-only pass;
+- compare the bound Schottky pair with ≈1.23 eV (Yildirim et al. 2015,
+  neutral V_LiF×); report the Frenkel pairs as model-only numbers with
+  committee spread.
 
-Accept agreement within ~0.2 eV, accounting for the 110/440 Ry literature
-settings versus 40/320 Ry here. If the disagreement exceeds that, run a small
+Accept agreement within ~0.2 eV. If the disagreement exceeds that, run a small
 matched-settings DFT check before making any physical claim. The anchor is a
 sanity check on the potential, not a second research thrust.
 

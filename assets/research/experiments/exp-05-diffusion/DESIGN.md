@@ -36,10 +36,12 @@ generated with the project's own settings before the AL leg.
 - Reference activation energies in that paper: MACE-MPA-0 **zero-shot Ea =
   0.22 eV**, fine-tuned (300 points) **0.20 eV**, against a DeePMD reference of
   **0.24 eV** (trained on 40,000 active-learned points).
-- LiF point-defect energetics (vacancy vs. interstitial formation enthalpies
-  ≈ 0.76 vs. 1.73 eV) and a collective ring-diffusion channel are quantified in
-  *Exploring lithium diffusion in LiF with machine learning potentials*, npj
-  Comput. Mater. (2026), 10.1038/s41524-026-02132-8.
+- A collective ring-diffusion channel is quantified in *Exploring lithium
+  diffusion in LiF with machine learning potentials*, npj Comput. Mater.
+  (2026), 10.1038/s41524-026-02132-8. The point-defect energies it quotes
+  (≈ 0.76 eV for the charged Li vacancy V_Li′, ≈ 1.73 eV for the charged
+  interstitial Li_i•) come from Yildirim et al., ACS Appl. Mater. Interfaces
+  7, 18985 (2015), not from its own calculations (note 2026-12-05).
 
 So the physical quantity we intend to validate (Ea ≈ 0.20–0.27 eV) is tied to
 the **interstitial** configuration. The interface is a different, higher-energy
