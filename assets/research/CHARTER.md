@@ -62,7 +62,8 @@ In scope:
 - `BCC54`: pure Li metal. Chemistry shift, evaluation only.
 - `LIFINTERFACE`: 86 Li + 36 F, a thin two-layer LiF film on Li metal.
   Structure-shift stress test, evaluation only.
-- `LIWITHBF`, `LIBF4`, `BLI3`: B/salt chemistry. Far shift, appendix only.
+- `LIWITHBF`, `LIBF4`, `BLI3`: B/salt chemistry. *Dropped 2026-12-05 (owner):*
+  the fine-tuned models carry only Li and F, so no arm can evaluate boron.
 
 Out of scope:
 

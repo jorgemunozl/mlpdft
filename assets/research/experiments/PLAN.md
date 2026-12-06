@@ -99,7 +99,8 @@ them at 60 and runs `committee-reinit` (ADR-0009, 2026-12-03).
 - in distribution: calibration and test replicas, once they exist;
 - `test_timeblock`;
 - the four shift sets;
-- the two boron sets, for the appendix.
+- ~~the two boron sets, for the appendix~~: dropped 2026-12-05; the fine-tuned
+  models carry only Li and F, and `uq_evaluate.py` skips the sets.
 
 | Question (charter) | Measure |
 |---|---|

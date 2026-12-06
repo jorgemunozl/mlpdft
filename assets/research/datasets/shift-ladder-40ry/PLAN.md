@@ -27,7 +27,7 @@ Job folders: [`assets/quantum_expresso/campaign-2026-11/`](../../../quantum_expr
 | Shift 1, thermodynamic state | `LIF64_KJPAW_NPT_FINAL`: bulk LiF, variable cell, no thermostat; kinetic ≈ 160 K and V ≈ 531 Å³, yet larger forces than the 300 K run (rms 0.445 vs 0.403 eV/Å) | yes |
 | Shift 2, chemistry | `LIWITHF_KJPAW_FINAL` (F-doped Li), `BCC_54_KJPAW_FINAL` (Li metal); optional 2 F-doped replicas | yes / stage 4 |
 | Shift 3, structure | `LIFINTERFACE_KJPAW_V2` after step 586 (LiF/Li film; drifting stress test) | yes |
-| Shift 4, appendix only | `LIBF4_FINAL`, `BLI3_*`, `LIWITHBF_*` (boron) | yes |
+| Shift 4, dropped 2026-12-05 | `LIBF4_FINAL`, `BLI3_*`, `LIWITHBF_*` (boron); the fine-tuned models carry only Li and F | yes, unused |
 
 Excluded:
 - every 30 Ry and 20 Ry run, including `LIF64_KJPAW_NPT_V3` and `LIWITHF_V3` from
