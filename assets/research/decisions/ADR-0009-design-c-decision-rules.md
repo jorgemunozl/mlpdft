@@ -9,6 +9,32 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Revised 2026-12-07 (exploratory reference: a committee trained from
+> scratch).** No rule changes; the primary family stays the 8 comparisons
+> above. The owner asked on 2026-12-07 for a committee trained without the
+> foundation model, as a baseline. Arm `committee-scratch`, experiment node
+> "Committee from scratch (exploratory reference)": three MACE models with
+> the foundation checkpoint's architecture and random initial weights, each on
+> the `committee` member's block bootstrap with the same seed, the same loss,
+> reference energies, precision, batch size and optimizer, but a learning rate
+> of 0.01 (MACE's from-scratch default) and a budget of 300 epochs, because a
+> model without a prior cannot converge in the fine-tune's 51. 1,000 labels,
+> seed set 1 only.
+>
+> - It is reported as an exploratory reference, like the zero-shot model,
+>   never in the Holm family and never as a verdict.
+> - Rule 1 (convergence screen) applies as to any full training. A member that
+>   fails is reported as failed; the 2× control runs only if the owner asks.
+> - Expectations written before any of its numbers exist: (a) its force RMSE
+>   on the in-distribution reference is above the committee's; (b) on the Li
+>   metal and F-doped Li sets, which no Li--F-only training set covers, its
+>   force RMSE is several times the committee's; (c) its members' error
+>   correlation is below the committee's. What is open is whether its larger
+>   spread tracks its larger errors under shift.
+> - Until the stage-3 replicas are in the dataset, its in-distribution numbers
+>   are on `test_timeblock` (a time split of the training trajectory); it is
+>   re-evaluated on the replicas with the other arms, without retraining.
+
 > **Revised 2026-12-05 (outcome of the repair checks, 1,000 labels, seed set
 > 1).** No rule changes. Both runs ran on rented A40s; results are in the
 > results repository (`shallow-mace-1000-s1`, `forcefirst-1000-s1`).
