@@ -5,7 +5,8 @@ last epoch is the model (ADR-0004). The check asks whether that budget, rather
 than the method, limits an arm. It reads only what a run already writes, so it
 runs after training, on the GPU host or on a downloaded run directory:
 
-* MACE fine-tunes (committee members, MHC, probe, snapshot run):
+* MACE trainings (committee members, from-scratch members of committee-scratch,
+  MHC, probe, snapshot run):
   ``<model>/results/*_train.txt``, one JSON line per optimiser step (mode
   ``opt``), averaged here per epoch;
 * the shallow ensemble: ``shallow_nll_train.jsonl``, one line per epoch;

@@ -63,13 +63,14 @@ class Settings:
     cal_frames: int  # 0 = every monitor frame
     snapshot_burn_in_cycles: int = 0
     snapshot_cycle_epochs: int | None = None
+    scratch_epochs: int = 300
 
 
 def settings(env: dict[str, str]) -> Settings:
     train = argparse.ArgumentParser(add_help=False)
     for flag, default in (("--epochs", 150), ("--mhc-epochs", 120), ("--probe-epochs", 600),
                           ("--shallow-epochs", 120), ("--mhc-heads", 8), ("--shallow-heads", 4),
-                          ("--snapshot-count", 3), ("--llpr-max-train-frames", 300)):
+                          ("--snapshot-count", 3), ("--llpr-max-train-frames", 300), ("--scratch-epochs", 300)):
         train.add_argument(flag, type=int, default=default)
     train.add_argument("--snapshot-burn-in-cycles", type=int, default=0)
     train.add_argument("--snapshot-cycle-epochs", type=int, default=None)
@@ -84,7 +85,8 @@ def settings(env: dict[str, str]) -> Settings:
                     mhc_heads=t.mhc_heads, shallow_heads=t.shallow_heads, snapshot_count=t.snapshot_count,
                     llpr_train_frames=min(t.llpr_max_train_frames, labels), n_boot=e.n_boot,
                     max_frames_per_set=e.max_frames_per_set, cal_frames=int(env.get("UQC_CAL_FRAMES", "0") or 0),
-                    snapshot_burn_in_cycles=t.snapshot_burn_in_cycles, snapshot_cycle_epochs=t.snapshot_cycle_epochs)
+                    snapshot_burn_in_cycles=t.snapshot_burn_in_cycles, snapshot_cycle_epochs=t.snapshot_cycle_epochs,
+                    scratch_epochs=t.scratch_epochs)
 
 
 @dataclass
@@ -115,6 +117,8 @@ def dataset(manifest_path: Path) -> Data:
 def _model_class(run: str) -> str | None:
     if run.startswith(("independent_seed", "reinit_seed", "warm_snapshots")):
         return "full"
+    if run.startswith("scratch_seed"):  # committee-scratch: Li and F only, its own rate
+        return "scratch"
     if run.startswith("mhc"):
         return "mhc"
     if run.startswith("frozen_probe"):
@@ -176,7 +180,8 @@ def measure(records: list[dict]) -> dict:
             "overhead": dict(overhead), "setup": setup}
 
 
-TRAIN_JOBS = {"committee": 3, "committee-reinit": 3, "committee-forcefirst": 6, "snapshots": 1, "mhc": 1, "frozen-probe": 1, "shallow-nll": 1}
+TRAIN_JOBS = {"committee": 3, "committee-reinit": 3, "committee-forcefirst": 6, "committee-scratch": 3,
+              "snapshots": 1, "mhc": 1, "frozen-probe": 1, "shallow-nll": 1}
 
 
 def project(measured: dict, smoke: Settings, target: Settings, data: Data) -> dict[str, dict[str, float]]:
@@ -200,6 +205,12 @@ def project(measured: dict, smoke: Settings, target: Settings, data: Data) -> di
                 train += 3 * target.epochs * target.labels * (rate.get("full") or 0.0)
                 if arm == "committee-forcefirst":  # each member's force-only phase 1
                     train += 3 * target.probe_epochs * target.labels * (rate.get("probe") or 0.0)
+                evaluations, graph_builds = evaluations + 3, graph_builds + 1
+            elif arm == "committee-scratch":
+                # Unmeasured: the full fine-tune's rate (same layers; the scratch
+                # model's two elements make it no slower), flagged in the report.
+                scratch_rate = rate.get("scratch") or rate.get("full") or 0.0
+                train += 3 * target.scratch_epochs * target.labels * scratch_rate
                 evaluations, graph_builds = evaluations + 3, graph_builds + 1
             elif arm == "snapshots":
                 snapshot_epochs = snapshot_schedule(target.epochs, target.snapshot_count,
@@ -265,6 +276,9 @@ def report(measured: dict, smoke: Settings, target: Settings, data: Data, target
     missing += [name for name in ("llpr_frames", "eval_member") if not per_atom.get(name)]
     if missing:
         lines.append(f"WARNING: not measured in the smoke run: {', '.join(missing)} (counted as zero)")
+    if any("committee-scratch" in group.split(",") for group in target.groups) and not rate.get("scratch"):
+        lines.append("WARNING: the scratch rate was not measured in the smoke run; "
+                     "committee-scratch is projected at the full fine-tune's rate")
     return "\n".join(lines)
 
 
