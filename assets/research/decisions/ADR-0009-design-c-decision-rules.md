@@ -9,6 +9,37 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Revised 2026-12-10 (matched ensemble size in the primary family).** The
+> primary family keeps its 8 comparisons (snapshots, MHC, shallow-NLL and
+> LLPR against the committee, on ρ and the miscalibration area after α).
+> What changes is the size of two of the ensembles: the MHC and shallow-NLL
+> enter with 3 heads instead of 4, as `mhc@k3` and `shallow-nll@k3`.
+> - Each of the four 3-of-4 head subsets is predicted (mean), given an
+>   uncertainty (sample standard deviation), calibrated (its own α) and
+>   scored exactly like a full arm. The metric is the mean over the four
+>   subsets, so every ensemble in the family has 3 members, like the
+>   committee and the snapshots. Ensemble size was a confound a reviewer
+>   would name.
+> - The owner approved the proposal on 2026-12-10. This comes before any
+>   primary result: the ID test replicas are not in the dataset yet, and the
+>   1,000-label numbers on `test_timeblock` are a pipeline check (rule 10).
+> - Reported as exploratory, never as verdicts:
+>   - the full 4-head arms;
+>   - a 2-member size curve (`<arm>@k2`) for every ensemble;
+>   - `shallow-warmup`, the shallow ensemble's warm-up model (4 heads on
+>     every frame, force loss, MACE's trainer). It splits the MHC to
+>     shallow-NLL difference into its two parts: the data each head sees
+>     (MHC against warm-up) and the loss (warm-up against shallow-NLL).
+> - Caveat: the shallow heads were trained jointly as four, so a 3-head
+>   subset is not exactly what the NLL fitted. Its own α corrects the scale,
+>   and the 4-head result is reported beside it.
+> - Implementation: `uq_evaluate` (main 9b98e96; no model is rerun, the
+>   subsets reuse the saved per-head predictions). Before the primary
+>   analysis, `uq_inference` (the pooled interval over replicas and seed
+>   sets) must also accept the `@k3` variants. It needs no GPU, because
+>   `member_err` is saved for every ensemble. The 11 cluster nodes
+>   (`cluster-run-1`) are unaffected; the replica re-evaluation applies this.
+
 > **Revised 2026-12-07 (exploratory reference: a committee trained from
 > scratch).** No rule changes; the primary family stays the 8 comparisons
 > above. The owner asked on 2026-12-07 for a committee trained without the
