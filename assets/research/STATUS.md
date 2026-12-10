@@ -18,6 +18,7 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 | DFT settings and MD protocol | 40/320 Ry labels only; new MD with `nraise = 100`, thermostat chosen by a pilot, ideal-lattice starts; repository pseudopotentials pinned by checksum and verified by a preflight that must reproduce the old 40 Ry data | [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (rev. 2026-11-21) |
 | Multi-head architecture | Four randomly initialised heads, frozen MACE-OMAT body, disjoint bulk LiF data (250 frames per head at 1,000 labels), force-only loss | [ADR-0001](decisions/ADR-0001-four-head-disjoint.md) (rev. 2026-11-21) |
 | Role of MHC | Fixed-budget arm; not an acquisition model inside the AL loop | [ADR-0002](decisions/ADR-0002-mhc-outside-al-loop.md) |
+| Active learning | Not in paper 1; deferred to a follow-up paper with new DFT labels and shifted-environment replicas. Paper 1 keeps shift-detection AUROC and risk–coverage | [ADR-0010](decisions/ADR-0010-active-learning-deferred.md) (2026-12-05) |
 | Frame spacing | Fixed stride of 10 steps for training; calibration and test from independent replicas; τ reported, never used to pick the stride | [ADR-0003](decisions/ADR-0003-qe-decorrelation-stride.md) (rev. 2026-11-21) |
 | Validation split | No validation-based model selection; a small unreported monitor slice only | [ADR-0004](decisions/ADR-0004-monitor-not-validation.md) |
 | New data | 2 thermostat pilots + 5 bulk LiF replicas (3,000 steps each), split by replica; 2 optional F-doped replicas; no interface DFT | [ADR-0005](decisions/ADR-0005-replicas-over-long-runs.md) (rev. 2026-11-21) |
@@ -53,7 +54,7 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 | Is 40 Ry converged enough for forces? | No cutoff or k-point check exists | Submit stage 2; accept if the force RMSE vs 80 Ry is ≤ 10 meV/Å |
 | Is the frozen body or the head split the bottleneck? | No committee or frozen probe trained yet | Train both on the 40 Ry bulk pool |
 | Does MHC pass its pre-registered gate? | The gate compares against a committee that does not exist yet | Evaluate at 1,000 labels once the committee lands |
-| Does uncertainty improve acquisition? | Not run on the new design | Retrospective loop with a pool that includes held-out shift-set frames |
+| Does uncertainty improve acquisition? | Deferred to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)) | None for paper 1 |
 
 ## Next
 

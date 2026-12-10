@@ -7,6 +7,15 @@ optionally the frozen-body multi-head committee (MHC) of Beck et al.
 (arXiv:2508.09907) plus a frozen-body point estimate, then reports DFT test
 errors and uncertainty-ranking metrics.
 
+``committee-reinit`` is the committee with each member's readout re-initialised
+from its own seed instead of copied from the foundation (body still the
+foundation's, same bootstrap draws); it answers whether the shared readout
+initialisation is what makes the committee collapse (ADR-0007, 2026-11-29).
+
+``committee-scratch`` (exploratory reference, owner 2026-12-07) trains the
+foundation's architecture from random weights, one model per seed on the
+committee's bootstrap draws, with ``--scratch-lr`` for ``--scratch-epochs``.
+
 Two single-model baselines share the frozen body: ``shallow-nll`` (K readout
 heads trained jointly on the full training set with a Gaussian NLL on forces,
 see ``mlpdft.shallow_ensemble``) and ``llpr`` (last-layer prediction rigidity
@@ -24,6 +33,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import csv
+import hashlib
 import importlib
 import json
 import os
@@ -208,6 +218,339 @@ def _check_foundation_and_initial_heads(model, foundation):
         print("[uq_compare] element-mapped foundation weights and distinct initial head readouts verified")
 
 
+def _readout_fingerprint(model) -> str:
+    """SHA-256 of every readout tensor, to tell members' initial readouts apart."""
+    digest = hashlib.sha256()
+    for name, tensor in sorted(model.readouts.state_dict().items()):
+        digest.update(name.encode())
+        digest.update(tensor.detach().to("cpu", torch.float64).contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
+def _copied_readout_stages(model, foundation) -> list[int]:
+    """Readout stages whose every tensor equals the foundation's (a copied readout)."""
+    copied = []
+    for index, (target, source) in enumerate(zip(model.readouts, foundation.readouts)):
+        source_state = source.state_dict()
+        tensors = target.state_dict()
+        if tensors and all(
+            key in source_state
+            and value.shape == source_state[key].shape
+            and torch.allclose(value.detach().to("cpu", torch.float64),
+                               source_state[key].detach().to("cpu", torch.float64))
+            for key, value in tensors.items()
+        ):
+            copied.append(index)
+    return copied
+
+
+def _check_reinitialised_readout(model, foundation, work_dir: Path, seed: int) -> dict:
+    """A committee-reinit member: the foundation body with a random readout.
+
+    MACE copies the foundation readout only when ``foundation_filter_elements``
+    is true (``load_foundations_elements(load_readout=...)``); with it false the
+    readout keeps the random weights drawn after ``set_seeds(seed)``, and the
+    body and the scale/shift are still copied. Checked here, and the readout's
+    fingerprint is written so the runner can check that members differ.
+    """
+    if foundation is None:
+        raise RuntimeError("committee-reinit: no foundation model reached configure_model")
+    _check_foundation_and_initial_heads(model, foundation)  # the body is the foundation's
+    if len(model.readouts) != len(foundation.readouts):
+        raise RuntimeError("committee-reinit: model and foundation readout stacks differ")
+    copied = _copied_readout_stages(model, foundation)
+    if copied:
+        raise RuntimeError(f"committee-reinit: readout stage(s) {copied} were copied from the foundation")
+    record = {"seed": int(seed), "readout_sha256": _readout_fingerprint(model),
+              "foundation_readout_sha256": _readout_fingerprint(foundation)}
+    (work_dir / "initial_readout.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    print(f"[uq_compare] committee-reinit: foundation body, random readout from seed {seed} "
+          f"({record['readout_sha256'][:12]})")
+    return record
+
+
+def _load_force_first_readout(model, phase1_path: Path, work_dir: Path) -> dict:
+    """committee-forcefirst: start the full fine-tune from the phase-1 model.
+
+    Phase 1 trained this member's random readout on the frozen foundation body
+    with forces only (the frozen-probe recipe). Its readout and scale/shift are
+    copied into the freshly configured model, and every other tensor must
+    already match, since the body is the foundation's in both. The fine-tune
+    therefore starts from exactly the phase-1 model.
+
+    The Agnesi distance transform's fixed buffers are copied too. MACE's
+    ``load_foundations_elements`` leaves them at the defaults of the installed
+    ASE, while the frozen-body path copies the foundation's. The two
+    covalent-radii tables differ only for Z = 97-118 (0.2 against 2.0 A), so Li
+    and F distances are unaffected; copying keeps the start exactly phase 1
+    (smoke run 2026-12-05).
+    """
+    source = torch.load(str(phase1_path), map_location="cpu", weights_only=False)
+    target_state, source_state = model.state_dict(), source.state_dict()
+    if set(target_state) != set(source_state):
+        raise RuntimeError(
+            "committee-forcefirst: phase-1 model has different tensors: "
+            f"{sorted(set(target_state) ^ set(source_state))[:5]}"
+        )
+    copied = []
+    with torch.no_grad():
+        for key, value in target_state.items():
+            other = source_state[key].to(device=value.device, dtype=value.dtype)
+            if other.shape != value.shape:
+                raise RuntimeError(f"committee-forcefirst: {key} shape {tuple(other.shape)} vs {tuple(value.shape)}")
+            if key.startswith(("readouts.", "scale_shift.", "radial_embedding.distance_transform.")):
+                value.copy_(other)
+                copied.append(key)
+            elif value.is_floating_point():
+                if not torch.allclose(value, other, rtol=1e-5, atol=1e-7):
+                    raise RuntimeError(f"committee-forcefirst: {key} differs from the phase-1 model")
+            elif not torch.equal(value, other):
+                raise RuntimeError(f"committee-forcefirst: {key} differs from the phase-1 model")
+    if not any(key.startswith("readouts.") for key in copied):
+        raise RuntimeError("committee-forcefirst: no readout tensor copied from the phase-1 model")
+    record = {"phase1_model": str(phase1_path), "copied": copied,
+              "readout_sha256": _readout_fingerprint(model)}
+    (work_dir / "force_first_readout.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    print(f"[uq_compare] committee-forcefirst: readout and scale/shift from the force-only phase 1 "
+          f"({record['readout_sha256'][:12]}); every other tensor matches it")
+    return record
+
+
+# --- committee-scratch: the foundation's architecture, no foundation weights ----
+# Exploratory reference (owner, 2026-12-07): three MACE models trained from
+# random initialisation on the committee's bootstrap draws. Every architectural
+# hyperparameter comes from the foundation checkpoint; the element list, the
+# average neighbour count and the scale come from the member's own training
+# data, as in a from-scratch MACE run (``--model MACE``: per-atom scale from the
+# RMS force, shift 0), and the E0s are the committee's.
+
+# Values of the foundation config that a from-scratch model takes from its own
+# training data (or that do not describe the architecture).
+_DATA_DEPENDENT_CONFIG = (
+    "atomic_energies", "atomic_numbers", "num_elements", "avg_num_neighbors",
+    "atomic_inter_scale", "atomic_inter_shift", "heads", "cueq_config",
+)
+
+
+def _class_name(value) -> str | None:
+    if value is None:
+        return None
+    return value.__name__ if isinstance(value, type) else type(value).__name__
+
+
+def _gate_name(gate) -> str:
+    from mace import modules
+
+    for name, function in modules.gate_dict.items():
+        if function is gate or (gate is None and function is None):
+            return name
+    raise RuntimeError(f"committee-scratch: unknown gate {gate!r} in the foundation model")
+
+
+def _architecture_signature(model) -> dict[str, Any]:
+    """Architecture of a ScaleShiftMACE as plain values, without data-dependent entries."""
+    from mace.tools.scripts_utils import extract_config_mace_model
+
+    config = extract_config_mace_model(model)
+    if "error" in config:
+        raise RuntimeError(f"committee-scratch: {config['error']}")
+    signature: dict[str, Any] = {"model_class": type(model).__name__}
+    for key, value in sorted(config.items()):
+        if key in _DATA_DEPENDENT_CONFIG:
+            continue
+        if key == "gate":
+            value = _gate_name(value)
+        elif isinstance(value, type):
+            value = value.__name__
+        elif key in ("hidden_irreps", "edge_irreps", "MLP_irreps") and value is not None:
+            value = str(value)
+        elif isinstance(value, (list, tuple)):
+            value = [int(v) for v in value]
+        elif isinstance(value, (bool, np.bool_)):
+            value = bool(value)
+        elif isinstance(value, (int, float, np.integer, np.floating)):
+            value = float(value) if isinstance(value, (float, np.floating)) else int(value)
+        signature[key] = value
+    # extract_config_mace_model names only the first and last blocks.
+    signature["interaction_classes"] = [_class_name(block) for block in model.interactions]
+    signature["readout_classes"] = [_class_name(block) for block in model.readouts]
+    signature["product_count"] = len(model.products)
+    return signature
+
+
+def _foundation_architecture(foundation) -> dict[str, Any]:
+    """MACE command-line options that rebuild the foundation's architecture.
+
+    Covers every option ``configure_model`` reads to build a from-scratch
+    ``ScaleShiftMACE``; ``_check_scratch_model`` then compares the built
+    model's full signature with the foundation's, so an option missed here
+    fails loudly instead of changing the architecture.
+    """
+    from e3nn import o3
+
+    signature = _architecture_signature(foundation)
+    hidden = o3.Irreps(signature["hidden_irreps"])
+    channels = {irrep.mul for irrep in hidden}
+    if len(channels) != 1:
+        raise RuntimeError(f"committee-scratch: hidden irreps {hidden} have unequal channel counts")
+    interactions = signature["interaction_classes"]
+    if len(set(interactions[1:])) > 1:
+        raise RuntimeError(f"committee-scratch: MACE builds one class for layers 2+, got {interactions}")
+    # MACE's from-scratch ``--model MACE`` path replaces any other first block.
+    if interactions[0] not in ("RealAgnosticInteractionBlock", "RealAgnosticDensityInteractionBlock"):
+        raise RuntimeError(f"committee-scratch: first interaction {interactions[0]} cannot be built from scratch")
+    defaults = {"readout_cls": "NonLinearReadoutBlock", "use_edge_irreps_first": False}
+    for key, expected in defaults.items():  # not MACE options: the model's defaults must match
+        if signature.get(key, expected) != expected:
+            raise RuntimeError(f"committee-scratch: foundation {key}={signature[key]!r} has no MACE option")
+    return {
+        "model": "MACE",
+        "r_max": float(signature["r_max"]),
+        "radial_type": signature["radial_type"],
+        "num_radial_basis": int(signature["num_bessel"]),
+        "num_cutoff_basis": int(signature["num_polynomial_cutoff"]),
+        "distance_transform": signature["distance_transform"] or "None",
+        "pair_repulsion": bool(signature["pair_repulsion"]),
+        "apply_cutoff": bool(signature["apply_cutoff"]),
+        "max_ell": int(signature["max_ell"]),
+        "num_interactions": int(signature["num_interactions"]),
+        "interaction_first": signature["interaction_cls_first"],
+        "interaction": signature["interaction_cls"],
+        "hidden_irreps": str(hidden),
+        "num_channels": channels.pop(),
+        "max_L": hidden.lmax,
+        "edge_irreps": signature["edge_irreps"],
+        "correlation": int(signature["correlation"]),
+        "MLP_irreps": signature["MLP_irreps"],
+        "radial_MLP": str(list(signature["radial_MLP"])),
+        "gate": signature["gate"],
+        "use_reduced_cg": bool(signature["use_reduced_cg"]),
+        "use_so3": bool(signature["use_so3"]),
+        "use_agnostic_product": bool(signature["use_agnostic_product"]),
+        "use_last_readout_only": bool(signature["use_last_readout_only"]),
+        "use_embedding_readout": bool(signature["use_embedding_readout"]),
+        "embedding_specs": signature["embedding_specs"],
+    }
+
+
+def _apply_scratch_architecture(mace_args, architecture: dict[str, Any]) -> None:
+    """Point a MACE run at a from-scratch model of the given architecture."""
+    for key, value in architecture.items():
+        if key == "hidden_irreps":
+            continue  # check_args rebuilds it from num_channels and max_L
+        setattr(mace_args, key, value)
+    mace_args.hidden_irreps = None
+    mace_args.foundation_model = None
+    mace_args.foundation_model_elements = False
+    mace_args.multiheads_finetuning = False
+
+
+def _parameter_fingerprint(model) -> str:
+    """SHA-256 of every learnable tensor, to tell members' initial weights apart."""
+    digest = hashlib.sha256()
+    for name, tensor in sorted(model.named_parameters()):
+        digest.update(name.encode())
+        digest.update(tensor.detach().to("cpu", torch.float64).contiguous().numpy().tobytes())
+    return digest.hexdigest()
+
+
+def _same_values(left: torch.Tensor, right: torch.Tensor) -> bool:
+    """Equal up to a positive scale (a copied tensor, possibly rescaled as MACE does
+    for the element embedding), or both identically zero."""
+    a = left.detach().to("cpu", torch.float64).flatten()
+    b = right.detach().to("cpu", torch.float64).flatten()
+    if a.shape != b.shape:
+        return False
+    if a.numel() == 1:  # a scale says nothing about a single number
+        return bool(torch.allclose(a, b, rtol=1e-6, atol=0.0))
+    na, nb = a.norm(), b.norm()
+    if na == 0 or nb == 0:
+        return bool(na == 0 and nb == 0)
+    return bool(torch.dot(a, b) / (na * nb) > 1 - 1e-6)
+
+
+def _foundation_matches(model, foundation) -> tuple[list[str], int]:
+    """Learnable tensors of ``model`` that equal the foundation's, and how many were compared.
+
+    Element-dependent tensors (embedding, per-element contraction weights) are
+    compared on the foundation's rows for the model's elements. A tensor that
+    cannot be lined up with the foundation's is an error, so every learnable
+    tensor is checked.
+    """
+    old = [int(z) for z in foundation.atomic_numbers]
+    new = [int(z) for z in model.atomic_numbers]
+    missing = sorted(set(new) - set(old))
+    if missing:
+        raise RuntimeError(f"committee-scratch: elements {missing} are not in the foundation")
+    rows = torch.tensor([old.index(z) for z in new])
+    reference = dict(foundation.named_parameters())
+    matches, compared, unmatched = [], 0, []
+    for name, tensor in model.named_parameters():
+        source = reference.get(name)
+        if source is None:
+            unmatched.append(name)
+            continue
+        if tensor.numel() == 0:
+            continue
+        if source.shape != tensor.shape:
+            if source.shape[:1] == (len(old),) and tensor.shape == (len(new), *source.shape[1:]):
+                source = source.detach()[rows]
+            elif source.numel() % len(old) == 0 and source.numel() // len(old) * len(new) == tensor.numel():
+                source = source.detach().reshape(len(old), -1)[rows].reshape(tensor.shape)
+            else:
+                unmatched.append(name)
+                continue
+        compared += 1
+        if _same_values(tensor, source):
+            matches.append(name)
+    if unmatched:
+        raise RuntimeError(f"committee-scratch: tensors without a foundation counterpart: {unmatched[:5]}")
+    return matches, compared
+
+
+def _check_scratch_model(model, foundation, architecture: dict[str, Any], work_dir: Path, seed: int) -> dict:
+    """A committee-scratch member before training: the foundation's architecture,
+    the data's elements, and no tensor taken from the foundation."""
+    expected = _architecture_signature(foundation)
+    actual = _architecture_signature(model)
+    differ = sorted(key for key in set(expected) | set(actual) if expected.get(key) != actual.get(key))
+    if differ:
+        raise RuntimeError(
+            "committee-scratch: architecture differs from the foundation: "
+            + ", ".join(f"{key} {actual.get(key)!r} vs {expected.get(key)!r}" for key in differ)
+        )
+    matches, compared = _foundation_matches(model, foundation)
+    if matches:
+        raise RuntimeError(f"committee-scratch: tensors equal to the foundation's: {matches[:5]}")
+    scale = model.scale_shift.scale.detach().cpu().flatten().tolist()
+    shift = model.scale_shift.shift.detach().cpu().flatten().tolist()
+    record = {
+        "seed": int(seed),
+        "initial_weights_sha256": _parameter_fingerprint(model),
+        "foundation_weights_sha256": _parameter_fingerprint(foundation),
+        "tensors_compared_with_foundation": compared,
+        "tensors_equal_to_foundation": 0,
+        "atomic_numbers": [int(z) for z in model.atomic_numbers],
+        "atomic_energies": model.atomic_energies_fn.atomic_energies.detach().cpu().flatten().tolist(),
+        "avg_num_neighbors": float(model.interactions[0].avg_num_neighbors),
+        "scale": scale,
+        "shift": shift,
+        "n_parameters": int(sum(p.numel() for p in model.parameters())),
+        "architecture_signature": actual,
+        "architecture_options": architecture,
+    }
+    (work_dir / "initial_weights.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    print(f"[uq_compare] committee-scratch: random init from seed {seed} "
+          f"({record['initial_weights_sha256'][:12]}), elements {record['atomic_numbers']}, "
+          f"{compared} learnable tensors, none equal to the foundation's; "
+          f"avg_num_neighbors {record['avg_num_neighbors']:.3f}, scale {scale}, shift {shift}")
+    return record
+
+
+def _foundation_argument(args):
+    return next((item for item in args if hasattr(item, "readouts") and hasattr(item, "heads")), None)
+
+
 def _cast_to_default_dtype(model):
     """Cast every floating tensor of ``model`` to the run's default dtype.
 
@@ -229,6 +572,17 @@ def _cast_to_default_dtype(model):
 def _checked_configure_model(*args, **kwargs):
     model, output_args = _original_configure_model(*args, **kwargs)
     run_args = args[0] if args else kwargs.get("args")
+    if getattr(run_args, "_uq_scratch", False):
+        if _foundation_argument(args) is not None or run_args.foundation_model is not None:
+            raise RuntimeError("committee-scratch: a foundation model reached configure_model")
+        reference = torch.load(run_args._uq_scratch_reference, map_location="cpu", weights_only=False)
+        _check_scratch_model(model, reference, run_args._uq_scratch_architecture,
+                             Path(run_args.work_dir), run_args.seed)
+        del reference
+    if getattr(run_args, "_uq_reinit_readout", False):
+        _check_reinitialised_readout(model, _foundation_argument(args), Path(run_args.work_dir), run_args.seed)
+        if getattr(run_args, "_uq_readout_from", None):
+            _load_force_first_readout(model, Path(run_args._uq_readout_from), Path(run_args.work_dir))
     if getattr(run_args, "_uq_frozen_body", False):
         if run_args.freeze != FROZEN_BODY_LAYERS:
             raise RuntimeError(
@@ -247,14 +601,7 @@ def _checked_configure_model(*args, **kwargs):
         for name, parameter in model.named_parameters():
             if name.split(".")[0] in _DESCRIPTOR_PREFIXES:
                 parameter.requires_grad = False
-        foundation = next(
-            (
-                item
-                for item in args
-                if hasattr(item, "readouts") and hasattr(item, "heads")
-            ),
-            None,
-        )
+        foundation = _foundation_argument(args)
         if foundation is None:
             raise RuntimeError("Frozen-body run did not receive a foundation model")
         # load_foundations_elements copies the Bessel weights and the message
@@ -562,6 +909,18 @@ def parse_args() -> argparse.Namespace:
             "require three; the MHC and probe use the first."
         ),
     )
+    parser.add_argument(
+        "--scratch-lr",
+        type=float,
+        default=0.01,
+        help="Learning rate of the committee-scratch members (default: 0.01, MACE's from-scratch default)",
+    )
+    parser.add_argument(
+        "--scratch-epochs",
+        type=int,
+        default=300,
+        help="Epoch budget of each committee-scratch member (default: 300)",
+    )
     parser.add_argument("--snapshot-count", type=int, default=3)
     parser.add_argument(
         "--snapshot-burn-in-cycles",
@@ -594,7 +953,8 @@ def parse_args() -> argparse.Namespace:
         "--arms",
         default=None,
         help=(
-            "Comma-separated arms to train/evaluate: committee, snapshots, "
+            "Comma-separated arms to train/evaluate: committee, committee-reinit, "
+            "committee-forcefirst, committee-scratch, snapshots, "
             "multihead-bootstrap, mhc, frozen-probe, shallow-nll, llpr, "
             "zero-shot. Defaults to "
             "mhc,frozen-probe (Experiment 3). Pass committee,snapshots,"
@@ -660,6 +1020,43 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=0.2,
         help="Fraction of shallow-nll epochs trained with per-head force MSE before the NLL",
+    )
+    parser.add_argument(
+        "--shallow-nll-restart",
+        action="store_true",
+        help=(
+            "Run the shallow-nll warm-up as a full cosine cycle (as the MHC heads' "
+            "training) and start the NLL phase with a fresh optimiser and cosine"
+        ),
+    )
+    parser.add_argument(
+        "--shallow-nll-lr",
+        type=float,
+        default=None,
+        help=(
+            "Peak learning rate of the NLL phase with --shallow-nll-restart or "
+            "--shallow-warmup-trainer mace (default: the warm-up's)"
+        ),
+    )
+    parser.add_argument(
+        "--shallow-warmup-trainer",
+        choices=("own", "mace"),
+        default="own",
+        help=(
+            "Who trains the shallow-nll warm-up. 'own': this module's loop, per-head "
+            "force MSE. 'mace': MACE's own trainer, the MHC recipe (loss, optimiser, "
+            "batch, cosine over the warm-up) with every head on every frame; the NLL "
+            "phase then starts from that model with a fresh optimiser"
+        ),
+    )
+    parser.add_argument(
+        "--shallow-heads-per-pass",
+        type=int,
+        default=0,
+        help=(
+            "Shallow-nll heads evaluated in one model pass (0: all, the default; "
+            "1: one pass per head). Same forces either way; halved on a CUDA OOM"
+        ),
     )
     parser.add_argument(
         "--shallow-patience",
@@ -754,6 +1151,9 @@ def parse_args() -> argparse.Namespace:
 
 ALL_ARMS = (
     "committee",
+    "committee-reinit",
+    "committee-forcefirst",
+    "committee-scratch",
     "snapshots",
     "multihead-bootstrap",
     "mhc",
@@ -1165,9 +1565,24 @@ def _run_training(
     epochs: int | None = None,
     energy_offset: dict[int, float] | None = None,
     warm_start_readout: bool = False,
+    reinit_readout: bool = False,
+    readout_from: Path | None = None,
+    scratch_architecture: dict[str, Any] | None = None,
+    scratch_reference: Path | None = None,
 ) -> Path:
     if multihead_files is not None and head_files is not None:
         raise ValueError("Pass either multihead_files (replay) or head_files (MHC)")
+    scratch = scratch_architecture is not None
+    if scratch and (freeze is not None or warm_start_readout or reinit_readout or readout_from
+                    or multihead_files or head_files or scratch_reference is None):
+        raise ValueError("A from-scratch run is a single-head full training checked against scratch_reference")
+    if readout_from is not None and not reinit_readout:
+        raise ValueError("readout_from replaces a re-initialised readout; pass reinit_readout=True")
+    if reinit_readout:
+        # Full fine-tune whose readout MACE leaves at its seeded random init.
+        if freeze is not None or warm_start_readout or multihead_files or head_files:
+            raise ValueError("reinit_readout is for a single-head full fine-tune")
+        foundation_filter_elements = False
 
     if energy_offset is None:
         energy_offset = _isolated_atom_energies(
@@ -1190,6 +1605,8 @@ def _run_training(
     learning_rate = getattr(options, "learning_rate", None)
     if learning_rate is None:
         learning_rate = FROZEN_LEARNING_RATE if frozen else 5e-4
+    if scratch:
+        learning_rate = options.scratch_lr
     budget = epochs or options.epochs
     # "end": a fixed epoch budget and the last epoch's model (ADR-0004).  MACE
     # still needs a validation pass to write a checkpoint, so it validates
@@ -1217,6 +1634,7 @@ def _run_training(
         f"energy_weight={energy_weight:g}, lr={learning_rate:g}, "
         f"patience={patience}, epochs={budget}, dtype={options.dtype}, "
         f"validation={'end' if end_only else 'every epoch'} (eval_interval={eval_interval})"
+        + (", from scratch (no foundation weights)" if scratch else "")
     )
     hyperparams = _make_hyperparams(
         options,
@@ -1229,6 +1647,10 @@ def _run_training(
         lr=learning_rate,
         eval_interval=eval_interval,
     )
+    if scratch:  # the written mace_config.json then shows the architecture trained
+        for key in ("r_max", "num_channels", "max_L", "max_ell", "num_interactions", "correlation",
+                    "num_radial_basis", "num_cutoff_basis"):
+            setattr(hyperparams, key, scratch_architecture[key])
     config = Mace_TrainerConfig(
         model_key=options.model_key,
         device=options.device,
@@ -1271,6 +1693,13 @@ def _run_training(
     )
     mace_args.num_workers = options.num_workers
     mace_args._uq_warm_start_readout = bool(warm_start_readout)
+    mace_args._uq_reinit_readout = bool(reinit_readout)
+    mace_args._uq_readout_from = str(readout_from) if readout_from is not None else None
+    mace_args._uq_scratch = scratch
+    if scratch:
+        _apply_scratch_architecture(mace_args, scratch_architecture)
+        mace_args._uq_scratch_reference = str(scratch_reference)
+        mace_args._uq_scratch_architecture = scratch_architecture
 
     if multihead_files is not None:
         mace_args.multiheads_finetuning = True
@@ -1329,6 +1758,14 @@ def _run_training(
                 "energy_weight": hyperparams.energy_weight,
                 "patience": hyperparams.patience,
                 "warm_start_readout": bool(warm_start_readout),
+                "reinit_readout": bool(reinit_readout),
+                "readout_from": str(readout_from) if readout_from is not None else None,
+                "lr": hyperparams.lr,
+                "max_num_epochs": hyperparams.max_num_epochs,
+                "from_scratch": scratch,
+                "foundation_model": mace_args.foundation_model,
+                "architecture": scratch_architecture,
+                "architecture_source": str(scratch_reference) if scratch else None,
             },
             indent=2,
         ),
@@ -2197,31 +2634,78 @@ def _train_shallow_nll_arm(
     name = "shallow_nll"
     arm_dir = run_root / name
     started = time.perf_counter()
-    with _skip_mace_optimisation():
+    head_files = {head: train_file for head in head_names}
+    lr = options.learning_rate if options.learning_rate is not None else FROZEN_LEARNING_RATE
+    warmup_trainer = getattr(options, "shallow_warmup_trainer", "own")
+    warmup_record: dict[str, Any] = {"trainer": warmup_trainer}
+    if warmup_trainer == "mace":
+        # MACE's trainer fits the heads exactly as it fits the MHC heads (same
+        # loss, optimiser, batch size and cosine), but every head sees every
+        # frame. The run sits next to the arm so the convergence check screens
+        # it like any MACE fine-tune.
+        warmup_epochs = min(epochs, int(round(options.shallow_warmup_fraction * epochs)))
+        nll_epochs = epochs - warmup_epochs
+        if warmup_epochs < 1 or nll_epochs < 1:
+            raise SystemExit(
+                f"--shallow-warmup-trainer mace needs at least one warm-up and one NLL "
+                f"epoch; got {warmup_epochs} and {nll_epochs} of {epochs}"
+            )
+        warmup_name = f"{name}_warmup"
+        warmup_dir = run_root / warmup_name
         init_model = _run_training(
             options,
-            f"{name}_init",
-            arm_dir / "init",
+            warmup_name,
+            warmup_dir,
             train_file,
             valid_file,
             test_file,
             options.seeds[0],
-            epochs,
-            head_files={head: train_file for head in head_names},
+            warmup_epochs,
+            head_files=head_files,
             freeze=FROZEN_BODY_LAYERS,
             foundation_filter_elements=False,
-            epochs=epochs,
+            epochs=warmup_epochs,
         )
-    _cleanup_checkpoints(arm_dir / "init")
+        _cleanup_checkpoints(warmup_dir)
+        arm_dir.mkdir(parents=True, exist_ok=True)  # the own path gets it from its init run
+        warmup_record.update({"epochs": warmup_epochs, "run": warmup_name, "model": str(init_model),
+                              "seconds": time.perf_counter() - started})
+        config_epochs, config_fraction, config_lr = nll_epochs, 0.0, options.shallow_nll_lr or lr
+        restart = False
+        loss = ("MACE force loss warm-up of every head (the MHC recipe on shared data), "
+                "then Gaussian NLL of force components")
+    else:
+        with _skip_mace_optimisation():
+            init_model = _run_training(
+                options,
+                f"{name}_init",
+                arm_dir / "init",
+                train_file,
+                valid_file,
+                test_file,
+                options.seeds[0],
+                epochs,
+                head_files=head_files,
+                freeze=FROZEN_BODY_LAYERS,
+                foundation_filter_elements=False,
+                epochs=epochs,
+            )
+        _cleanup_checkpoints(arm_dir / "init")
+        config_epochs, config_fraction, config_lr = epochs, options.shallow_warmup_fraction, lr
+        restart = getattr(options, "shallow_nll_restart", False)
+        loss = "per-head force MSE warm-up, then Gaussian NLL of force components"
     config = ShallowConfig(
-        epochs=epochs,
-        warmup_fraction=options.shallow_warmup_fraction,
-        lr=options.learning_rate if options.learning_rate is not None else FROZEN_LEARNING_RATE,
+        epochs=config_epochs,
+        warmup_fraction=config_fraction,
+        lr=config_lr,
         batch_size=options.batch_size,
         eps=NLL_VARIANCE_EPS,
         patience=options.shallow_patience,
         seed=options.seeds[0],
         validate_each_epoch=getattr(options, "validation", "epoch") == "epoch",
+        heads_per_pass=getattr(options, "shallow_heads_per_pass", 0) or None,
+        nll_restart=restart,
+        nll_lr=getattr(options, "shallow_nll_lr", None),
     )
     model_path = arm_dir / "models" / f"{name}.model"
     record = train_shallow_ensemble(
@@ -2243,7 +2727,8 @@ def _train_shallow_nll_arm(
             "freeze": FROZEN_BODY_LAYERS,
             "foundation_filter_elements": False,
             "energy_weight": 0.0,
-            "loss": "per-head force MSE warm-up, then Gaussian NLL of force components",
+            "warmup": warmup_record,
+            "loss": loss,
         }
     )
     (arm_dir / "shallow_nll_record.json").write_text(
@@ -2360,12 +2845,190 @@ def _evaluate_llpr(
 
 ENSEMBLE_ARM_METHODS = {
     "committee": "independent_committee",
+    "committee-reinit": "reinit_committee",
+    "committee-forcefirst": "forcefirst_committee",
+    "committee-scratch": "scratch_committee",
     "snapshots": "warm_snapshots",
     "multihead-bootstrap": "multihead_bootstrap",
     "mhc": "frozen_mhc",
     "frozen-probe": "frozen_probe",
     "shallow-nll": "shallow_nll",
 }
+
+
+# arm -> member name template, readout re-initialised
+COMMITTEE_ARMS = {
+    "committee": ("independent_seed_{seed}", False),
+    "committee-reinit": ("reinit_seed_{seed}", True),
+    # ADR-0009 ablation (trigger of 2026-12-03): the random readout first trains
+    # on the frozen body with forces only (the probe recipe), then the member
+    # fine-tunes in full exactly as committee-reinit.
+    "committee-forcefirst": ("forcefirst_seed_{seed}", True),
+    # Exploratory reference (owner, 2026-12-07; outside the pre-registered
+    # family): the foundation's architecture trained from random weights.
+    "committee-scratch": ("scratch_seed_{seed}", False),
+}
+FORCE_FIRST_ARM = "committee-forcefirst"
+SCRATCH_ARM = "committee-scratch"
+
+
+def _ensure_foundation_model(options: argparse.Namespace, train_file: Path, valid_file: Path) -> Path:
+    """Path of the foundation checkpoint, downloaded first if it is missing."""
+    path = MODEL_REGISTRY[options.model_key].path
+    if not path.exists():
+        Mace_TrainerConfig(
+            model_key=options.model_key,
+            device=options.device,
+            dtype=options.dtype,
+            hyperparams=_make_hyperparams(options, train_file, valid_file),
+            metadata=MaceTrainingMetadata(experiment_name="foundation_download", seed=0),
+        )
+    return path
+
+
+def _train_committee(
+    options: argparse.Namespace,
+    run_root: Path,
+    arm: str,
+    train_frames: list[Atoms],
+    train_file: Path,
+    valid_file: Path,
+    test_file: Path,
+) -> tuple[list[tuple[str, Path, str | None]], list[dict[str, Any]]]:
+    """Three full fine-tunes, one per seed, each on its own block bootstrap.
+
+    ``committee-reinit`` differs from ``committee`` only in the readout: each
+    member's is drawn from its seed instead of copied from the foundation. The
+    bootstrap draws depend only on the seeds, so every committee arm resamples
+    alike. ``committee-scratch`` trains the foundation's architecture from the
+    member seed's random weights, with ``--scratch-lr`` for ``--scratch-epochs``.
+    """
+    template, reinit = COMMITTEE_ARMS[arm]
+    scratch = arm == SCRATCH_ARM
+    architecture: dict[str, Any] | None = None
+    reference: Path | None = None
+    if scratch:
+        reference = _ensure_foundation_model(options, train_file, valid_file)
+        foundation = torch.load(str(reference), map_location="cpu", weights_only=False)
+        architecture = _foundation_architecture(foundation)
+        del foundation
+        print(f"[uq_compare] committee-scratch: architecture of {reference.name}: {json.dumps(architecture)}")
+    bootstrap: dict[str, Path] = {}
+    if options.bootstrap_committee:
+        bootstrap = _make_bootstrap_files(
+            train_frames,
+            run_root / f"{arm.replace('-', '_')}_bootstrap_data",
+            options.seeds,
+            options.bootstrap_block_size,
+            names=[f"committee_seed_{seed}" for seed in options.seeds],
+        )
+    members: list[tuple[str, Path, str | None]] = []
+    records: list[dict[str, Any]] = []
+    for seed in options.seeds:
+        name = template.format(seed=seed)
+        run_dir = run_root / name
+        member_train_file = bootstrap[f"committee_seed_{seed}"] if options.bootstrap_committee else train_file
+        started = time.perf_counter()
+        phase1: dict[str, Any] | None = None
+        if arm == FORCE_FIRST_ARM:
+            phase1_name = f"forcefirst_probe_seed_{seed}"
+            phase1_dir = run_root / phase1_name
+            phase1_epochs = options.smoke_epochs if getattr(options, "smoke_test", False) else options.probe_epochs
+            phase1_model = _run_training(
+                options,
+                phase1_name,
+                phase1_dir,
+                member_train_file,
+                valid_file,
+                test_file,
+                seed,
+                phase1_epochs,
+                freeze=FROZEN_BODY_LAYERS,
+                foundation_filter_elements=False,
+                epochs=phase1_epochs,
+            )
+            _cleanup_checkpoints(phase1_dir)
+            phase1 = {"name": phase1_name, "model": str(phase1_model), "epochs": phase1_epochs,
+                      "seconds": time.perf_counter() - started}
+        if scratch:
+            model_path = _run_training(
+                options,
+                name,
+                run_dir,
+                member_train_file,
+                valid_file,
+                test_file,
+                seed,
+                options.scratch_epochs,
+                epochs=options.scratch_epochs,
+                scratch_architecture=architecture,
+                scratch_reference=reference,
+            )
+        else:
+            model_path = _run_training(
+                options,
+                name,
+                run_dir,
+                member_train_file,
+                valid_file,
+                test_file,
+                seed,
+                options.epochs,
+                reinit_readout=reinit,
+                readout_from=Path(phase1["model"]) if phase1 else None,
+            )
+        elapsed = time.perf_counter() - started
+        _cleanup_checkpoints(run_dir)
+        members.append((name, model_path, None))
+        if scratch:
+            readout_init = "random (member seed), as every other tensor"
+        elif phase1:
+            readout_init = f"force-only pre-training on the frozen body ({phase1['epochs']} epochs, probe recipe)"
+        else:
+            readout_init = "random (member seed)" if reinit else "foundation"
+        record = {
+            "name": name,
+            "arm": arm,
+            "seconds": elapsed,
+            "model": str(model_path),
+            "train_file": str(member_train_file),
+            "readout_init": readout_init,
+        }
+        if scratch:
+            initial = json.loads((run_dir / "initial_weights.json").read_text(encoding="utf-8"))
+            record.update({
+                "from_scratch": True,
+                "foundation_model": None,
+                "architecture_source": str(reference),
+                "architecture": architecture,
+                "lr": options.scratch_lr,
+                "epochs": options.scratch_epochs,
+                "initial_weights_sha256": initial["initial_weights_sha256"],
+                "atomic_numbers": initial["atomic_numbers"],
+                "avg_num_neighbors": initial["avg_num_neighbors"],
+                "scale": initial["scale"],
+                "shift": initial["shift"],
+                "n_parameters": initial["n_parameters"],
+            })
+        if reinit:
+            record["initial_readout_sha256"] = json.loads(
+                (run_dir / "initial_readout.json").read_text(encoding="utf-8")
+            )["readout_sha256"]
+        if phase1:
+            record["phase1"] = phase1
+            record["phase1_readout_sha256"] = json.loads(
+                (run_dir / "force_first_readout.json").read_text(encoding="utf-8")
+            )["readout_sha256"]
+        records.append(record)
+    if reinit:
+        fingerprints = [record["initial_readout_sha256"] for record in records]
+        if len(set(fingerprints)) != len(fingerprints):
+            raise RuntimeError("committee-reinit: two members started from the same readout")
+    if scratch:
+        fingerprints = [record["initial_weights_sha256"] for record in records]
+        if len(set(fingerprints)) != len(fingerprints):
+            raise RuntimeError("committee-scratch: two members started from identical weights")
+    return members, records
 
 
 def _relative_to(path: Path, root: Path) -> str:
@@ -2390,6 +3053,7 @@ def _write_arms_manifest(
         arms[arm] = {
             "kind": "ensemble",
             "method": method,
+            "from_scratch": arm == SCRATCH_ARM,
             "members": [
                 {"name": name, "model_path": _relative_to(path, run_root), "head": head}
                 for name, path, head in methods[method]
@@ -2433,12 +3097,15 @@ def main() -> None:
     torch.backends.cudnn.allow_tf32 = False
     if options.llpr_jacobian_chunk < 1:
         raise SystemExit("--llpr-jacobian-chunk must be at least 1")
+    if options.scratch_epochs < 1 or not options.scratch_lr > 0:
+        raise SystemExit("--scratch-epochs must be at least 1 and --scratch-lr positive")
     llpr_lib.JACOBIAN_CHUNK = options.llpr_jacobian_chunk
     print(f"UQ run '{options.run_id}': arms = {','.join(arms)}")
     print(
         f"[uq_compare] dtype={options.dtype}, validation={options.validation}, "
         f"epochs: full={options.epochs}, mhc={options.mhc_epochs}, "
-        f"probe={options.probe_epochs}, shallow={options.shallow_epochs}; "
+        f"probe={options.probe_epochs}, shallow={options.shallow_epochs}, "
+        f"scratch={options.scratch_epochs} (lr {options.scratch_lr:g}); "
         f"llpr jacobian chunk={options.llpr_jacobian_chunk}"
     )
     if options.warm_start_readout and "frozen-probe" not in arms:
@@ -2448,8 +3115,8 @@ def main() -> None:
             "--warm-start-readout is force-only: pass --energy-weight 0. The "
             "foundation readout uses a different E0 reference from the QE data."
         )
-    if "committee" in arms and len(options.seeds) != 3:
-        raise SystemExit("The committee arm requires exactly three --seeds")
+    if set(COMMITTEE_ARMS) & set(arms) and len(options.seeds) != 3:
+        raise SystemExit("The committee arms require exactly three --seeds")
     if (
         "multihead-bootstrap" in arms
         and not options.skip_multihead
@@ -2462,6 +3129,8 @@ def main() -> None:
         raise SystemExit("--shallow-heads must be at least 2")
     if not 0.0 <= options.shallow_warmup_fraction <= 1.0:
         raise SystemExit("--shallow-warmup-fraction must be in [0, 1]")
+    if options.shallow_warmup_trainer == "mace" and options.shallow_nll_restart:
+        raise SystemExit("--shallow-nll-restart is for the own warm-up; the mace warm-up always restarts")
     if "llpr" in arms and "frozen-probe" not in arms and options.llpr_model is None:
         raise SystemExit("The llpr arm needs the frozen-probe arm or --llpr-model")
     if not 0.0 < options.mhc_overlap <= 1.0:
@@ -2531,50 +3200,13 @@ def main() -> None:
     run_records: list[dict[str, Any]] = []
     methods: dict[str, list[tuple[str, Path, str | None]]] = {}
 
-    if "committee" in arms:
-        committee_members = []
-        committee_bootstrap: dict[str, Path] = {}
-        if options.bootstrap_committee:
-            bootstrap_dir = run_root / "committee_bootstrap_data"
-            committee_bootstrap = _make_bootstrap_files(
-                train_frames,
-                bootstrap_dir,
-                options.seeds,
-                options.bootstrap_block_size,
-                names=[f"committee_seed_{seed}" for seed in options.seeds],
+    for arm in COMMITTEE_ARMS:
+        if arm in arms:
+            members, records = _train_committee(
+                options, run_root, arm, train_frames, train_file, valid_file, test_file
             )
-        for seed in options.seeds:
-            name = f"independent_seed_{seed}"
-            run_dir = run_root / name
-            member_train_file = (
-                committee_bootstrap[f"committee_seed_{seed}"]
-                if options.bootstrap_committee
-                else train_file
-            )
-            started = time.perf_counter()
-            model_path = _run_training(
-                options,
-                name,
-                run_dir,
-                member_train_file,
-                valid_file,
-                test_file,
-                seed,
-                options.epochs,
-            )
-            elapsed = time.perf_counter() - started
-            _cleanup_checkpoints(run_dir)
-            committee_members.append((name, model_path, None))
-            run_records.append(
-                {
-                    "name": name,
-                    "arm": "committee",
-                    "seconds": elapsed,
-                    "model": str(model_path),
-                    "train_file": str(member_train_file),
-                }
-            )
-        methods["independent_committee"] = committee_members
+            methods[ENSEMBLE_ARM_METHODS[arm]] = members
+            run_records.extend(records)
 
     if "snapshots" in arms:
         snapshot_name = "warm_snapshots"
@@ -2809,16 +3441,9 @@ def main() -> None:
         )
         run_records.append(llpr_entry)
 
-    if not MODEL_REGISTRY[options.model_key].path.exists():
-        # Downloads the foundation model: a group without training (zero-shot)
-        # never builds a trainer config, and the evaluator loads it from here.
-        Mace_TrainerConfig(
-            model_key=options.model_key,
-            device=options.device,
-            dtype=options.dtype,
-            hyperparams=_make_hyperparams(options, train_file, valid_file),
-            metadata=MaceTrainingMetadata(experiment_name="foundation_download", seed=0),
-        )
+    # Downloads the foundation model if needed: a group without training
+    # (zero-shot) never builds a trainer config, and the evaluator loads it from here.
+    _ensure_foundation_model(options, train_file, valid_file)
     _write_arms_manifest(
         run_root,
         methods,
@@ -2906,6 +3531,8 @@ def main() -> None:
         "llpr_jacobian_chunk": options.llpr_jacobian_chunk,
         "seeds": options.seeds,
         "epochs": options.epochs,
+        "scratch_epochs": options.scratch_epochs,
+        "scratch_lr": options.scratch_lr,
         "mhc_epochs": mhc_epochs,
         "probe_epochs": probe_epochs,
         "mhc_heads": options.mhc_heads,

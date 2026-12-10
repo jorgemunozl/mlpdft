@@ -11,8 +11,9 @@ owner: jorge
 At equal label budget, with measured compute cost, determine which of three
 ensemble-based uncertainty-quantification strategies for a fine-tuned MACE
 foundation potential best ranks held-out DFT error within chemically distinct
-Li–F environments, stays calibrated, and selects informative DFT configurations
-more efficiently than random sampling.
+Li–F environments and stays calibrated. Selecting DFT configurations by
+uncertainty (Phase 4) is deferred to a follow-up paper
+([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)).
 
 The Li–F data is a controlled testbed. The paper does not claim a transport,
 SEI-formation, or electrochemical result.
@@ -111,6 +112,9 @@ better UQ unless it predicts larger error.
 
 ## Phase 4 — Active-learning evaluation
 
+> **Deferred 2026-12-05** to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)).
+> Kept below as the starting point for that study.
+
 Primary evidence is a **retrospective** AL simulation on the existing labeled
 pool: hide labels from the acquisition rule, acquire in rounds, retrain, and
 measure held-out error against cumulative labels. This compares acquisition
@@ -134,16 +138,19 @@ result.
 
 ## Phase 5 — Tier-0 physical anchor
 
-One static check, no new DFT by default:
+One static check, no new DFT by default (revised 2026-12-05; see the charter):
 
-- build Li vacancy and Li interstitial cells in bulk LiF (3×3×3, cross-checked
-  at 2×2×2);
-- evaluate the fine-tuned MACE potential;
-- compare formation energies with the published values (≈0.76 eV vacancy,
-  ≈1.73 eV interstitial).
+- build the neutral bound Schottky pair, the Li and F vacancies, the
+  tetrahedral Li interstitial and the bound and isolated Frenkel pairs in bulk
+  LiF (3×3×3, cross-checked at 2×2×2) with `src/mlpdft/utils/defect_check.py`;
+- evaluate the fine-tuned MACE potentials (the committee members of one node,
+  zero-shot MACE-OMAT-0, optionally one model per arm), about 15–30 min on one
+  A40, at the evaluation-only pass;
+- compare the bound Schottky pair with ≈1.23 eV (Yildirim et al. 2015,
+  neutral V_LiF×); report the Frenkel pairs as model-only numbers with
+  committee spread.
 
-Accept agreement within ~0.2 eV, accounting for the 110/440 Ry literature
-settings versus 40/320 Ry here. If the disagreement exceeds that, run a small
+Accept agreement within ~0.2 eV. If the disagreement exceeds that, run a small
 matched-settings DFT check before making any physical claim. The anchor is a
 sanity check on the potential, not a second research thrust.
 
@@ -152,7 +159,7 @@ sanity check on the potential, not a second research thrust.
 Pre-register before Phase 3:
 
 - the primary metric (within-environment ranking and calibration);
-- the AL comparison (area under the label-efficiency curve versus random);
+- the AL comparison (area under the label-efficiency curve versus random), in the follow-up paper;
 - the minimum effect size worth claiming;
 - the stopping rule and the negative-result branch.
 
@@ -161,7 +168,7 @@ Report:
 
 - locked-test force/energy errors and calibration by environment;
 - within-environment Spearman/AULC and risk–coverage by arm;
-- AL curves versus cumulative labels for each arm and random;
+- AL curves versus cumulative labels for each arm and random (follow-up paper);
 - cost per arm;
 - tier-0 anchor result;
 - B/salt transfer results, if included, reported separately and never pooled

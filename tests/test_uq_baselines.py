@@ -282,6 +282,90 @@ class ToyShallowEnsembleTest(unittest.TestCase):
         self.assertIn("valid_nll", record["final_valid"])
 
 
+class StackedHeadPassTest(unittest.TestCase):
+    """All heads in one model pass give the forces and training of one pass per head."""
+
+    def test_stacked_forces_and_gradients_match_one_pass_per_head(self):
+        from mlpdft.shallow_ensemble import head_copies, stacked_head_forces
+
+        model = toy_model(heads=("s0", "s1", "s2"))
+        frames = lif_frames(3, seed=7)
+        data = frames_to_data(model, frames, "s0")
+        chosen = [2, 0]
+        n_atoms = sum(len(frames[i]) for i in chosen)
+        separate = head_forces(model, collate([data[i] for i in chosen]), 3, training=True)
+        stacked = stacked_head_forces(model, head_copies(data, 3), chosen, range(3), "cpu", True, n_atoms)
+        np.testing.assert_allclose(stacked.detach().numpy(), separate.detach().numpy(), atol=1e-12)
+        weights = torch.randn(separate.shape, generator=torch.Generator().manual_seed(0), dtype=separate.dtype)
+        readout = [p for n, p in model.named_parameters() if n.startswith("readouts")]
+        grad_separate = torch.autograd.grad((separate * weights).sum(), readout)
+        grad_stacked = torch.autograd.grad((stacked * weights).sum(), readout)
+        for a, b in zip(grad_separate, grad_stacked):
+            np.testing.assert_allclose(b.numpy(), a.numpy(), atol=1e-12)
+
+    def test_training_is_the_same_for_any_heads_per_pass(self):
+        frames = lif_frames(5, seed=8)
+        states = {}
+        for per_pass in (1, 2, None):
+            model = toy_model(heads=("s0", "s1", "s2"))
+            with tempfile.TemporaryDirectory() as tmp:
+                init_path, out_path = Path(tmp) / "init.model", Path(tmp) / "out.model"
+                torch.save(model, init_path)
+                config = ShallowConfig(epochs=2, warmup_fraction=0.5, batch_size=2, patience=None, seed=5,
+                                       validate_each_epoch=False, heads_per_pass=per_pass)
+                record = train_shallow_ensemble(init_path, frames[:4], frames[4:], out_path, config,
+                                                log=lambda *_: None)
+                states[per_pass] = torch.load(out_path, weights_only=False).state_dict()
+            self.assertEqual(record["heads_per_pass"], per_pass or 3)
+        for per_pass in (2, None):
+            for name, value in states[1].items():
+                np.testing.assert_allclose(states[per_pass][name].numpy(), value.numpy(), atol=1e-10,
+                                           err_msg=f"{name}, {per_pass} heads per pass")
+
+    def test_nll_restart_anneals_the_warm_up_and_restarts_the_nll_phase(self):
+        frames = lif_frames(5, seed=8)
+        model = toy_model(heads=("s0", "s1", "s2"))
+        with tempfile.TemporaryDirectory() as tmp:
+            init_path, out_path, log_path = (Path(tmp) / n for n in ("init.model", "out.model", "log.jsonl"))
+            torch.save(model, init_path)
+            config = ShallowConfig(epochs=4, warmup_fraction=0.5, batch_size=2, patience=None, seed=5, lr=1e-3,
+                                   validate_each_epoch=False, nll_restart=True, nll_lr=4e-4, eta_min=1e-6)
+            train_shallow_ensemble(init_path, frames[:4], frames[4:], out_path, config,
+                                   log_path=log_path, log=lambda *_: None)
+            lrs = [json.loads(line)["lr"] for line in log_path.read_text().splitlines()]
+        # warm-up: cosine over its 2 epochs, to eta_min; NLL: fresh cosine from 4e-4 over 2 epochs
+        np.testing.assert_allclose(lrs, [(1e-3 + 1e-6) / 2, 1e-6, (4e-4 + 1e-6) / 2, 1e-6], rtol=1e-6)
+
+    def test_out_of_memory_in_a_training_step_retries_with_fewer_heads(self):
+        import mlpdft.shallow_ensemble as shallow
+
+        frames = lif_frames(5, seed=8)
+        states, messages = {}, []
+        real_mse, calls = shallow.per_head_mse, {"n": 0}
+
+        def mse_that_fails_once(pred, target):
+            calls["n"] += 1
+            if calls["n"] == 1:  # as if the stacked step's loss or backward ran out of memory
+                raise torch.cuda.OutOfMemoryError("simulated")
+            return real_mse(pred, target)
+
+        for per_pass, failing in ((1, False), (None, True)):
+            model = toy_model(heads=("s0", "s1", "s2"))
+            with tempfile.TemporaryDirectory() as tmp:
+                init_path, out_path = Path(tmp) / "init.model", Path(tmp) / "out.model"
+                torch.save(model, init_path)
+                config = ShallowConfig(epochs=2, warmup_fraction=0.5, batch_size=2, patience=None, seed=5,
+                                       validate_each_epoch=False, heads_per_pass=per_pass)
+                with patch.object(shallow, "per_head_mse", mse_that_fails_once if failing else real_mse):
+                    record = train_shallow_ensemble(init_path, frames[:4], frames[4:], out_path, config,
+                                                    log=messages.append)
+                states[per_pass] = torch.load(out_path, weights_only=False).state_dict()
+        self.assertTrue(any("out of memory: 1 head(s) per pass" in m for m in messages), messages)
+        self.assertEqual(record["optimizer_steps"], 4)
+        for name, value in states[1].items():
+            np.testing.assert_allclose(states[None][name].numpy(), value.numpy(), atol=1e-10, err_msg=name)
+
+
 @unittest.skipUnless(os.path.isfile(FOUNDATION_MODEL), "foundation model not available")
 class FoundationReconstructionTest(unittest.TestCase):
     """One forward + one VJP of MACE-OMAT-medium on an 8-atom LiF cell (~2 s)."""
@@ -366,7 +450,7 @@ class RunnerIntegrationTest(unittest.TestCase):
 class EndValidationModeTest(unittest.TestCase):
     """MACE configuration of the fixed-budget mode (MACE itself is mocked)."""
 
-    def _train(self, validation, epochs, scheduler_t0, freeze=None):
+    def _train(self, validation, epochs, scheduler_t0, freeze=None, reinit=False):
         from types import SimpleNamespace
 
         from ase.io import write
@@ -379,6 +463,7 @@ class EndValidationModeTest(unittest.TestCase):
             captured["args"] = args
             captured["active"] = None if uc._ACTIVE_CHECKPOINT_EPOCHS is None else set(uc._ACTIVE_CHECKPOINT_EPOCHS)
             captured["checkpoints_dir_exists"] = Path(args.checkpoints_dir).is_dir()
+            captured["run_config"] = json.loads((Path(args.work_dir) / "run_config.json").read_text())
             Path(args.model_dir).mkdir(parents=True, exist_ok=True)
             (Path(args.model_dir) / f"{args.name}.model").write_text("model")
 
@@ -402,9 +487,19 @@ class EndValidationModeTest(unittest.TestCase):
                 write(path, lif_frames(2), format="extxyz")
                 paths.append(path)
             uc._run_training(options, "job", Path(tmp) / "job", *paths, seed=1, scheduler_t0=scheduler_t0,
-                             freeze=freeze, epochs=epochs if freeze else None)
+                             freeze=freeze, epochs=epochs if freeze else None, reinit_readout=reinit)
         self.assertTrue(captured["checkpoints_dir_exists"])  # MACE saves the final model there
+        self.assertEqual(captured["run_config"]["reinit_readout"], reinit)
         return captured["args"], captured["active"]
+
+    def test_reinit_readout_turns_off_the_foundation_readout_copy(self):
+        args, _ = self._train("end", epochs=5, scheduler_t0=5, reinit=True)
+        self.assertFalse(args.foundation_filter_elements)  # MACE then keeps the seeded random readout
+        self.assertTrue(args._uq_reinit_readout)
+        self.assertFalse(args._uq_frozen_body)
+        args, _ = self._train("end", epochs=5, scheduler_t0=5)  # the committee keeps MACE's default copy
+        self.assertTrue(args.foundation_filter_elements)
+        self.assertFalse(args._uq_reinit_readout)
 
     def test_fixed_budget_validates_and_saves_only_the_last_epoch(self):
         args, active = self._train("end", epochs=5, scheduler_t0=5, freeze=6)
@@ -484,6 +579,250 @@ class DtypeCastTests(unittest.TestCase):
         self.assertEqual(dtypes, {torch.float32})
         self.assertFalse(next(model.parameters()).requires_grad)  # frozen tensors stay frozen
         self.assertTrue(any(p.requires_grad for p in model.parameters()))
+
+class ReinitCommitteeTests(unittest.TestCase):
+    """The committee-reinit arm: foundation body, readout from each member's seed."""
+
+    def test_readout_check_accepts_a_random_readout_and_rejects_a_copied_one(self):
+        from copy import deepcopy
+
+        import mlpdft.uq_compare as uc
+
+        foundation = toy_model(heads=("Default",), seed=0)
+        member_a, member_b = deepcopy(foundation), deepcopy(foundation)
+        for seed, member in ((1, member_a), (2, member_b)):
+            generator = torch.Generator().manual_seed(seed)
+            with torch.no_grad():
+                for parameter in member.readouts.parameters():
+                    parameter.copy_(torch.randn(parameter.shape, generator=generator, dtype=parameter.dtype))
+        with tempfile.TemporaryDirectory() as tmp:
+            record = uc._check_reinitialised_readout(member_a, foundation, Path(tmp), seed=1)
+            written = json.loads((Path(tmp) / "initial_readout.json").read_text())
+        self.assertEqual(written, record)
+        self.assertNotEqual(record["readout_sha256"], record["foundation_readout_sha256"])
+        self.assertNotEqual(uc._readout_fingerprint(member_a), uc._readout_fingerprint(member_b))
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(RuntimeError, "copied"):
+            uc._check_reinitialised_readout(deepcopy(foundation), foundation, Path(tmp), seed=1)
+        body_changed = deepcopy(member_a)
+        with torch.no_grad():
+            body_changed.products[0].linear.weight.add_(1.0)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(RuntimeError, "foundation mismatch"):
+            uc._check_reinitialised_readout(body_changed, foundation, Path(tmp), seed=1)
+
+    def _committee(self, arm, fingerprints):
+        from ase.io import read, write
+
+        import mlpdft.uq_compare as uc
+
+        calls = []
+
+        def fake_run_training(options, name, run_dir, train_file, *rest, reinit_readout=False, **kwargs):
+            calls.append((name, Path(train_file).read_text(), reinit_readout))
+            run_dir.mkdir(parents=True)
+            if reinit_readout:
+                (run_dir / "initial_readout.json").write_text(
+                    json.dumps({"readout_sha256": fingerprints[len(calls) - 1]}))
+            return run_dir / f"{name}.model"
+
+        options = argparse.Namespace(seeds=[123, 124, 125], bootstrap_committee=True, bootstrap_block_size=2,
+                                     epochs=51)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(uc, "_run_training", fake_run_training):
+            frames = lif_frames(6)
+            paths = []
+            for name in ("train", "valid", "test"):
+                write(Path(tmp) / f"{name}.extxyz", frames, format="extxyz")
+                paths.append(Path(tmp) / f"{name}.extxyz")
+            members, records = uc._train_committee(options, Path(tmp) / "run", arm, frames, *paths)
+        return members, records, calls
+
+    def test_both_committees_draw_the_same_bootstraps_and_differ_only_in_the_readout(self):
+        members, records, base = self._committee("committee", ["x", "y", "z"])
+        reinit_members, reinit_records, reinit = self._committee("committee-reinit", ["a", "b", "c"])
+        self.assertEqual([m[0] for m in members], ["independent_seed_123", "independent_seed_124",
+                                                   "independent_seed_125"])
+        self.assertEqual([m[0] for m in reinit_members], ["reinit_seed_123", "reinit_seed_124", "reinit_seed_125"])
+        self.assertEqual([c[1] for c in base], [c[1] for c in reinit])  # identical bootstrap draws
+        self.assertEqual(len({c[1] for c in base}), 3)  # one draw per seed
+        self.assertEqual(([c[2] for c in base], [c[2] for c in reinit]), ([False] * 3, [True] * 3))
+        self.assertEqual({r["arm"] for r in reinit_records}, {"committee-reinit"})
+        self.assertEqual([r["initial_readout_sha256"] for r in reinit_records], ["a", "b", "c"])
+        self.assertEqual({r["readout_init"] for r in records}, {"foundation"})
+
+    def test_members_with_the_same_initial_readout_are_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "same readout"):
+            self._committee("committee-reinit", ["a", "a", "c"])
+
+    def test_the_arm_is_known_and_has_its_own_method(self):
+        import mlpdft.uq_compare as uc
+
+        self.assertEqual(uc.parse_arms("committee,committee-reinit"), ("committee", "committee-reinit"))
+        self.assertEqual(uc.ENSEMBLE_ARM_METHODS["committee-reinit"], "reinit_committee")
+
+
+class ForceFirstCommitteeTests(unittest.TestCase):
+    """committee-forcefirst: a force-only frozen-body phase 1, then committee-reinit's fine-tune."""
+
+    def test_each_member_runs_the_probe_recipe_then_fine_tunes_from_it(self):
+        from ase.io import write
+
+        import mlpdft.uq_compare as uc
+
+        calls = []
+
+        def fake_run_training(options, name, run_dir, train_file, valid_file, test_file, seed, scheduler_t0,
+                              reinit_readout=False, readout_from=None, freeze=None,
+                              foundation_filter_elements=None, epochs=None, **kwargs):
+            calls.append({"name": name, "data": Path(train_file).read_text(), "seed": seed, "t0": scheduler_t0,
+                          "freeze": freeze, "filter": foundation_filter_elements, "epochs": epochs,
+                          "reinit": reinit_readout, "from": Path(readout_from).name if readout_from else None})
+            run_dir.mkdir(parents=True)
+            if reinit_readout:
+                (run_dir / "initial_readout.json").write_text(json.dumps({"readout_sha256": f"r{seed}"}))
+            if readout_from:
+                (run_dir / "force_first_readout.json").write_text(json.dumps({"readout_sha256": f"p{seed}"}))
+            return run_dir / f"{name}.model"
+
+        options = argparse.Namespace(seeds=[123, 124, 125], bootstrap_committee=True, bootstrap_block_size=2,
+                                     epochs=51, probe_epochs=60, smoke_test=False)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(uc, "_run_training", fake_run_training):
+            paths = []
+            for name in ("train", "valid", "test"):
+                write(Path(tmp) / f"{name}.extxyz", lif_frames(6), format="extxyz")
+                paths.append(Path(tmp) / f"{name}.extxyz")
+            members, records = uc._train_committee(options, Path(tmp) / "run", "committee-forcefirst",
+                                                   lif_frames(6), *paths)
+        self.assertEqual([c["name"] for c in calls],
+                         ["forcefirst_probe_seed_123", "forcefirst_seed_123", "forcefirst_probe_seed_124",
+                          "forcefirst_seed_124", "forcefirst_probe_seed_125", "forcefirst_seed_125"])
+        for probe, member in zip(calls[0::2], calls[1::2]):
+            self.assertEqual((probe["freeze"], probe["filter"], probe["epochs"], probe["t0"], probe["reinit"]),
+                             (6, False, 60, 60, False))
+            self.assertEqual((member["freeze"], member["epochs"], member["t0"], member["reinit"]),
+                             (None, None, 51, True))
+            self.assertEqual(member["from"], f"{probe['name']}.model")
+            self.assertEqual(probe["data"], member["data"])  # both phases on the member's bootstrap
+        self.assertEqual(len({c["data"] for c in calls}), 3)
+        self.assertEqual([m[0] for m in members], ["forcefirst_seed_123", "forcefirst_seed_124", "forcefirst_seed_125"])
+        self.assertEqual([r["phase1_readout_sha256"] for r in records], ["p123", "p124", "p125"])
+        self.assertEqual({r["phase1"]["epochs"] for r in records}, {60})
+        self.assertEqual(uc.ENSEMBLE_ARM_METHODS["committee-forcefirst"], "forcefirst_committee")
+        self.assertEqual(uc.parse_arms("committee-forcefirst"), ("committee-forcefirst",))
+
+    def test_readout_from_requires_a_reinitialised_readout(self):
+        import mlpdft.uq_compare as uc
+
+        with self.assertRaisesRegex(ValueError, "reinit_readout"):
+            uc._run_training(argparse.Namespace(), "x", Path("/nonexistent"), Path("a"), Path("b"), Path("c"),
+                             seed=1, scheduler_t0=1, readout_from=Path("p.model"))
+
+    def test_phase1_readout_is_copied_and_any_other_difference_is_refused(self):
+        from copy import deepcopy
+
+        import mlpdft.uq_compare as uc
+
+        configured = toy_model(heads=("Default",), seed=0)
+        phase1 = deepcopy(configured)
+        with torch.no_grad():
+            for parameter in phase1.readouts.parameters():
+                parameter.add_(0.5)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "phase1.model"
+            torch.save(phase1, path)
+            record = uc._load_force_first_readout(configured, path, Path(tmp))
+            for key, value in phase1.state_dict().items():
+                self.assertTrue(torch.equal(configured.state_dict()[key], value), key)
+            self.assertTrue(any(k.startswith("readouts.") for k in record["copied"]))
+            self.assertTrue((Path(tmp) / "force_first_readout.json").exists())
+            body_changed = deepcopy(phase1)
+            with torch.no_grad():
+                body_changed.products[0].linear.weight.add_(1.0)
+            torch.save(body_changed, path)
+            with self.assertRaisesRegex(RuntimeError, "differs from the phase-1 model"):
+                uc._load_force_first_readout(toy_model(heads=("Default",), seed=0), path, Path(tmp))
+
+    def test_phase1_distance_transform_is_copied(self):
+        # MACE leaves the Agnesi transform at ASE's defaults; the frozen-body
+        # phase 1 has the foundation's radii, which differ for Z = 97-118.
+        from copy import deepcopy
+
+        import mlpdft.uq_compare as uc
+
+        configured = toy_model(heads=("Default",), seed=0, distance_transform="Agnesi")
+        phase1 = deepcopy(configured)
+        key = "radial_embedding.distance_transform.covalent_radii"
+        with torch.no_grad():
+            phase1.radial_embedding.distance_transform.covalent_radii[97:] = 0.2
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "phase1.model"
+            torch.save(phase1, path)
+            record = uc._load_force_first_readout(configured, path, Path(tmp))
+            self.assertIn(key, record["copied"])
+            self.assertTrue(torch.equal(configured.state_dict()[key], phase1.state_dict()[key]))
+
+
+class ShallowWarmupTrainerTests(unittest.TestCase):
+    def _arm(self, trainer, epochs=90, fraction=0.6667, nll_lr=5e-4):
+        from ase.io import write
+
+        import mlpdft.uq_compare as uc
+
+        calls, configs = [], []
+
+        def fake_run_training(options, name, run_dir, train_file, valid_file, test_file, seed, scheduler_t0,
+                              head_files=None, epochs=None, **kwargs):
+            optimises = uc.mace_run_train.tools.train is not None and \
+                getattr(uc.mace_run_train.tools.train, "__name__", "") != "<lambda>"
+            calls.append({"name": name, "dir": run_dir.name, "t0": scheduler_t0, "epochs": epochs,
+                          "heads": sorted(head_files), "same_data": len(set(head_files.values())) == 1,
+                          "optimises": optimises})
+            run_dir.mkdir(parents=True)
+            return run_dir / f"{name}.model"
+
+        def fake_train(init_model, train_frames, valid_frames, out_path, config, **kwargs):
+            configs.append((Path(init_model).name, config))
+            return {"model": str(out_path)}
+
+        options = argparse.Namespace(shallow_heads=4, shallow_warmup_fraction=fraction, learning_rate=None,
+                                     batch_size=16, shallow_patience=0, seeds=[123], validation="end",
+                                     shallow_heads_per_pass=0, shallow_nll_restart=trainer == "own",
+                                     shallow_nll_lr=nll_lr, shallow_warmup_trainer=trainer, device="cpu",
+                                     dtype="float32")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(uc, "_run_training", fake_run_training), \
+                patch.object(uc, "train_shallow_ensemble", fake_train):
+            paths = []
+            for name in ("train", "valid", "test"):
+                write(Path(tmp) / f"{name}.extxyz", lif_frames(2), format="extxyz")
+                paths.append(Path(tmp) / f"{name}.extxyz")
+            heads, record = uc._train_shallow_nll_arm(options, Path(tmp) / "run", *paths, epochs)
+        return calls, configs, heads, record
+
+    def test_mace_warm_up_trains_every_head_on_every_frame_then_hands_over_the_nll_phase(self):
+        calls, configs, heads, record = self._arm("mace")
+        self.assertEqual(len(calls), 1)
+        call = calls[0]
+        self.assertEqual((call["name"], call["dir"]), ("shallow_nll_warmup", "shallow_nll_warmup"))
+        self.assertEqual((call["t0"], call["epochs"]), (60, 60))  # cosine over the warm-up alone
+        self.assertTrue(call["optimises"])  # MACE's own loop runs
+        self.assertTrue(call["same_data"])
+        self.assertEqual(len(call["heads"]), 4)
+        init, config = configs[0]
+        self.assertEqual(init, "shallow_nll_warmup.model")
+        self.assertEqual((config.epochs, config.warmup_epochs, config.lr, config.nll_restart), (30, 0, 5e-4, False))
+        self.assertEqual(record["warmup"]["trainer"], "mace")
+        self.assertEqual(record["warmup"]["epochs"], 60)
+        self.assertEqual([h[0] for h in heads], [f"shallow_head_{i}" for i in range(4)])
+
+    def test_own_warm_up_is_unchanged(self):
+        calls, configs, _, record = self._arm("own")
+        self.assertEqual((calls[0]["name"], calls[0]["dir"], calls[0]["optimises"]), ("shallow_nll_init", "init", False))
+        config = configs[0][1]
+        self.assertEqual((config.epochs, config.warmup_epochs, config.lr, config.nll_restart), (90, 60, 1e-3, True))
+        self.assertEqual(record["warmup"], {"trainer": "own"})
+
+    def test_mace_warm_up_needs_both_phases(self):
+        with self.assertRaises(SystemExit):
+            self._arm("mace", epochs=10, fraction=1.0)
+
 
 class SeedResolutionTests(unittest.TestCase):
     def test_split_seed_follows_the_seed_set_unless_given(self):

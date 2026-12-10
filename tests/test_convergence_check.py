@@ -40,8 +40,9 @@ class ConvergenceCheckTests(unittest.TestCase):
             # snapshot run: four cosine cycles; only the last one is screened
             cycle = [1.0, 0.6, 0.5, 0.5]
             write_mace_log(root / "warm_snapshots" / "results" / "c_train.txt", cycle * 4)
-            shallow = [{"epoch": e, "phase": "mse" if e < 2 else "nll", "train_loss": loss}
-                       for e, loss in enumerate([5.0, 4.0, -1.0, -1.2, -1.3, -1.31, -1.31, -1.32, -1.32, -1.33])]
+            shallow = [{"epoch": e, "phase": "mse" if e < 4 else "nll", "train_loss": loss}
+                       for e, loss in enumerate([5.0, 4.0, 3.9, 3.85,
+                                                 -1.0, -1.2, -1.3, -1.31, -1.31, -1.32, -1.32, -1.33])]
             (root / "shallow_nll").mkdir()
             (root / "shallow_nll" / "shallow_nll_train.jsonl").write_text(
                 "\n".join(json.dumps(r) for r in shallow) + "\n")
@@ -59,10 +60,30 @@ class ConvergenceCheckTests(unittest.TestCase):
             self.assertTrue(models["warm_snapshots"]["screen_passed"])
             self.assertEqual(models["shallow_nll"]["epochs"], 8)  # NLL phase only
             self.assertTrue(models["shallow_nll"]["screen_passed"])
+            self.assertEqual(models["shallow_nll"]["warmup"]["epochs"], 4)
+            self.assertTrue(models["shallow_nll"]["warmup"]["screen_passed"])
             self.assertFalse(result["screen_passed"])
             trend = result["snapshot_members"]
             self.assertAlmostEqual(trend["fall"], 0.048)
             self.assertTrue(trend["passed"])
+
+    def test_shallow_fails_when_its_warm_up_is_still_falling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "experiment_manifest.json").write_text(json.dumps({"runs": []}))
+            # the follow-up node's warm-up: per-head MSE still falling ~19 % over its last 10 epochs
+            mse = list(np.geomspace(0.0009, 0.000417, 30))
+            nll = list(np.r_[np.linspace(-1.2, -3.67, 15), np.full(15, -3.69)])
+            rows = [{"epoch": e, "phase": "mse" if e < 30 else "nll", "train_loss": float(v)}
+                    for e, v in enumerate(mse + nll)]
+            (root / "shallow_nll").mkdir()
+            (root / "shallow_nll" / "shallow_nll_train.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n")
+            [result] = cc.check(root)
+            model = result["models"]["shallow_nll"]
+            self.assertLessEqual(model["fall"], cc.NLL_FALL_MAX)  # the NLL phase alone passes
+            self.assertGreater(model["warmup"]["fall"], cc.LOSS_FALL_MAX)
+            self.assertFalse(model["screen_passed"])
 
     def test_snapshot_trend_fails_when_the_last_member_is_much_better(self):
         metrics = {"id_reference_set": "t", "arms": {"snapshots": {"sets": {"t": {

@@ -9,6 +9,160 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Revised 2026-12-07 (exploratory reference: a committee trained from
+> scratch).** No rule changes; the primary family stays the 8 comparisons
+> above. The owner asked on 2026-12-07 for a committee trained without the
+> foundation model, as a baseline. Arm `committee-scratch`, experiment node
+> "Committee from scratch (exploratory reference)": three MACE models with
+> the foundation checkpoint's architecture and random initial weights, each on
+> the `committee` member's block bootstrap with the same seed, the same loss,
+> reference energies, precision, batch size and optimizer, but a learning rate
+> of 0.01 (MACE's from-scratch default) and a budget of 300 epochs, because a
+> model without a prior cannot converge in the fine-tune's 51. 1,000 labels,
+> seed set 1 only.
+>
+> - It is reported as an exploratory reference, like the zero-shot model,
+>   never in the Holm family and never as a verdict.
+> - Rule 1 (convergence screen) applies as to any full training. A member that
+>   fails is reported as failed; the 2× control runs only if the owner asks.
+> - Expectations written before any of its numbers exist: (a) its force RMSE
+>   on the in-distribution reference is above the committee's; (b) on the Li
+>   metal and F-doped Li sets, which no Li--F-only training set covers, its
+>   force RMSE is several times the committee's; (c) its members' error
+>   correlation is below the committee's. What is open is whether its larger
+>   spread tracks its larger errors under shift.
+> - Until the stage-3 replicas are in the dataset, its in-distribution numbers
+>   are on `test_timeblock` (a time split of the training trajectory); it is
+>   re-evaluated on the replicas with the other arms, without retraining.
+
+> **Revised 2026-12-05 (outcome of the repair checks, 1,000 labels, seed set
+> 1).** No rule changes. Both runs ran on rented A40s; results are in the
+> results repository (`shallow-mace-1000-s1`, `forcefirst-1000-s1`).
+>
+> 1. **Shallow ensemble, MACE's trainer for the warm-up** (commit 84d7ed9):
+>    both screens pass. The warm-up's training loss fell 7.6 % over its last
+>    quarter (limit 10 %), and the NLL fell 0.008 nats per force component
+>    (limit 0.05). The recipe of the 2026-12-04 note stands, and the 11 node
+>    files already carry it. The arm group took 310 min on the A40.
+> 2. **`committee-forcefirst`** (commit 8216047, which copies the Agnesi
+>    distance transform from phase 1): all six models pass the screen
+>    (falls of 4.4–6.5 %). It is reported once, as the labelled ablation
+>    planned on 2026-12-03. The `committee` arm of the 11 nodes is unchanged.
+> 3. Both runs' `test_timeblock` numbers were seen (rule 10: pipeline check;
+>    they set nothing): force-first members' mean force RMSE 2.76 meV/Å,
+>    error correlation between members 0.89; shallow ensemble 4.7 meV/Å,
+>    raw 1σ coverage 0.76.
+
+> **Revised 2026-12-04 (follow-up node, 1,000 labels, seed set 1).** No rule
+> changes; the owner delegated these choices on 2026-12-04.
+>
+> 1. **The force-first trigger fired.** `committee-reinit` members averaged
+>    5.28 meV/Å on `test_timeblock` (limit 2.48), and all three failed the
+>    rule-1 screen: their training loss fell about 20-fold within two epochs
+>    around epochs 32–35, then stayed flat. The ablation `committee-forcefirst`
+>    therefore runs once, labelled, on its own node
+>    (`configs/shift_ladder/forcefirst.env`). Each member trains in two phases:
+>    - Phase 1: the member's random readout trains on the frozen body with
+>      forces only, on its own bootstrap. This is the probe recipe (freeze 6,
+>      forces weight 100, energy weight 0, lr 1e-3, the probe's epochs).
+>    - Phase 2: the full fine-tune exactly as `committee-reinit`, starting from
+>      the phase-1 model. The runner copies the phase-1 readout and scale/shift
+>      and refuses any other difference.
+>
+>    The energy reference is left as phase 1 leaves it (about 5.6 eV/atom
+>    off). The foundation-readout committee also starts about 3.1 eV/atom off
+>    (baseline log), and its forces are not disturbed.
+> 2. **Shallow ensemble: MACE's trainer runs the warm-up.** Two runs with this
+>    repository's own loop failed the warm-up screen:
+>    - the follow-up, with 30 warm-up epochs of 60: fall 45.9 %;
+>    - `shallow-restart-1000-s1`, a 60-epoch full-cosine warm-up and 30 NLL
+>      epochs from a fresh Adam: fall 16.7 %.
+>
+>    On the validation frames, their ensemble means reached 14.5 and
+>    13.6 meV/Å. MACE's trainer fits the MHC's identical four-head readout
+>    (same body, learning rate, batch and cosine) to 7.4–8.1 meV/Å per head,
+>    with a quarter of the frames per head. What remains different is the
+>    training loop: per-head MSE under AMSGrad here, MACE's force loss and
+>    trainer there.
+>
+>    Repair under rule 1 (`--shallow-warmup-trainer mace`): MACE's trainer runs
+>    the warm-up, the MHC recipe with every head on every frame, for the MHC's
+>    epochs. The NLL phase then starts from that model in this repository's
+>    loop, with a fresh Adam and a cosine from lr 5e-4, for half the warm-up's
+>    epochs: 120, 60, 30 and 20 at the four rungs.
+>    - Each head sees every frame as often as the probe, in batches holding
+>      about 4 of its frames, so it gets about 4 times the probe's optimiser
+>      updates at the compute of the own loop.
+>    - The warm-up is screened as a MACE run (10 %) and the NLL phase as before
+>      (0.05 nats). The 2× control of rule 3 applies if either fails.
+>    - The recipe is checked first at this node
+>      (`configs/shift_ladder/shallow_mace.env`), and the 11 remaining node
+>      files already carry it.
+> 3. **Stacking the heads in one pass gives no speed-up on an A40.** Four
+>    stacked heads ran out of memory, and two per pass took 200 s per epoch,
+>    the same as one per pass. Time estimates stay per head.
+> 4. These are repairs, set by the training-loss screens and the validation
+>    errors. The shallow runs' `test_timeblock` errors (14.9 and 14.0 meV/Å)
+>    were seen, but they set nothing. Neither shallow run is evidence about
+>    the method (rule 1); both stay archived in the results repository.
+
+> **Revised 2026-12-03 (repairs after the pipeline check).** No rule changes.
+> The baseline node (1,000 labels, seed set 1) is the pipeline check of rule
+> 10, and no replica number exists yet. The owner decided the repairs on
+> 2026-12-03:
+>
+> 1. **Frozen probe and shallow ensemble: repaired budget.** Both failed the
+>    rule-1 screen (+11.8 % and +0.156 nats). Their training-set force errors
+>    were 3 to 30 times the MHC heads' (MACE's tables: probe 21.6 meV/Å, MHC
+>    head 0 7.6 meV/Å; shallow heads 82–235 meV/Å). The cause is an accounting
+>    error in ADR-0007's frozen-body budgets: MACE trains every MHC head on
+>    every batch, so in 60 epochs each head gets about 3,750 optimiser updates,
+>    not 940, while the probe and the shallow ensemble got about 940. Under
+>    rule 1 ("a run that fails is repaired and rerun") both now train the MHC's
+>    epochs at every rung (240, 120, 60 and 39), which gives every frozen-body
+>    head the same number of updates. The probe and the shallow heads then see
+>    each frame four times as often as an MHC head; rule 1 asks for converged
+>    models, and rule 6 measures the cost. If a repaired run fails the screen,
+>    the 2× control applies as written.
+> 2. **Shallow ensemble: MSE warm-up of half its epochs**
+>    (`--shallow-warmup-fraction 0.5`, was 0.2), so the NLL starts from heads
+>    near the MSE optimum. Basis, from training losses only: the MHC readouts
+>    (same body and learning rate) are within 15 % of their final training loss
+>    by mid-budget; the baseline's shallow heads entered the NLL at about
+>    200 meV/Å, and the NLL widened their spread instead of fitting them, the
+>    known failure of the Gaussian NLL when the mean is poor (Seitzer et al.,
+>    ICLR 2022); and the method's authors start the NLL from models near the
+>    MSE optimum ([Schäfer et al.](https://www.alphaxiv.org/abs/2602.15747),
+>    §IV).
+> 3. **Committee with re-initialised readouts.** The baseline committee
+>    collapsed on `test_timeblock` (error correlation 0.994; ensemble RMSE
+>    1.004 times the best member's), so the variant of the 2026-11-29 note to
+>    ADR-0007 runs once, at 1,000 labels, in seed set 1 (`--arms
+>    committee-reinit`). It is the committee with one change: each member's
+>    readout is drawn from its own seed instead of copied from the foundation.
+>    The body and scale/shift are the foundation's, and the seeds, bootstrap
+>    draws, 1:1 energy-force loss, learning rate and 51 epochs are the
+>    committee's. The runner checks the body against the foundation, refuses a
+>    copied readout and refuses two members with the same initial readout.
+>    With random readouts the first epochs start about 7 eV/atom off and
+>    disturb the body (smoke run, 2026-12-03); the variant still runs as
+>    specified. Trigger fixed by the owner on 2026-12-03, before any result
+>    of this arm: a second variant whose readouts first train with forces
+>    only runs once, as a labelled ablation on its own node, only if a
+>    `committee-reinit` member fails the rule-1 screen or the members' mean
+>    force RMSE on `test_timeblock` exceeds 1.25 times the baseline
+>    committee's (2.48 meV/Å; 1.25 is rule 2's accuracy margin).
+> 4. The baseline's probe, LLPR and shallow-ensemble runs are not reported as
+>    evidence about those methods (rule 1). They stay archived with the rest
+>    of the baseline (results repository, `baseline-1000-s1`), and the
+>    supplement reports their failed screen and the corrected budget. The
+>    follow-up node reruns them with the LLPR refitted on the new probe.
+> 5. These repairs leave the rules confirmatory. The budgets come from the
+>    update accounting, the rule-1 screen and training-set errors. The
+>    baseline's `test_timeblock` errors (probe 22.9, shallow ensemble
+>    132.6 meV/Å) were seen at the rule-10 pipeline check, but they set no
+>    budget or setting.
+
 > **Accepted 2026-12-02**, before any design-C number exists. The acceptance
 > fills in the two parts that were pending: the convergence check of rule 1
 > (checklist item 5) and the secondary metrics of rule 12 (checklist item 8:
@@ -216,6 +370,8 @@ cell term.
 
 - The retrospective active-learning loop (charter question 3). It gets its own
   pre-registration in `experiments/exp-04-active-learning/` before it runs.
+  *Note 2026-12-05:* deferred to a follow-up paper
+  ([ADR-0010](ADR-0010-active-learning-deferred.md)).
 - Ensemble-diversity diagnostics. They are reported and discussed, not used as
   gates (ADR-0007, revision of 2026-11-27, on the design-C branch).
 

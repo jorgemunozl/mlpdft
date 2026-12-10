@@ -40,3 +40,7 @@ lammps_example/
 
 # Vector figures are source, not build output
 !assets/research/**/figures/*.pdf
+
+# Shift-ladder runs and the offline staging (scripts/stage_offline.sh)
+run_outputs/
+staged/

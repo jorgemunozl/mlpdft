@@ -59,7 +59,7 @@ model. `_evaluate_method` evaluates it head by head, exactly like `frozen_mhc`
 |---|---|---|
 | Heads K | 4 | `--shallow-heads` |
 | Epochs (1 epoch = one pass over the full train set, all heads) | 120 (as `--mhc-epochs`) | `--shallow-epochs` (`--smoke-epochs` in smoke mode) |
-| MSE warm-up | 20% of epochs (round) | `--shallow-warmup-fraction` |
+| MSE warm-up | 20% of epochs (round); design C uses 50% (ADR-0009, 2026-12-03) | `--shallow-warmup-fraction` |
 | Patience (NLL phase, validation NLL) | 50 | `--shallow-patience` |
 | Variance floor ε | 1e-6 eV²/Å² | `NLL_VARIANCE_EPS` |
 | Optimiser | Adam, amsgrad, lr 1e-3, weight decay 0, grad-norm clip 10 | `--learning-rate` |

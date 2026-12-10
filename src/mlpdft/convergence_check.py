@@ -5,7 +5,8 @@ last epoch is the model (ADR-0004). The check asks whether that budget, rather
 than the method, limits an arm. It reads only what a run already writes, so it
 runs after training, on the GPU host or on a downloaded run directory:
 
-* MACE fine-tunes (committee members, MHC, probe, snapshot run):
+* MACE trainings (committee members, from-scratch members of committee-scratch,
+  MHC, probe, snapshot run):
   ``<model>/results/*_train.txt``, one JSON line per optimiser step (mode
   ``opt``), averaged here per epoch;
 * the shallow ensemble: ``shallow_nll_train.jsonl``, one line per epoch;
@@ -22,7 +23,12 @@ cycle. The rules, fixed before any design-C result:
    exceed that of the last quarter by at most 10 % of the latter. For the
    shallow ensemble, on its NLL phase, the mean NLL may fall by at most 0.05
    nats per force component: for a calibrated model, half the log of the same
-   10 % ratio of mean squares.
+   10 % ratio of mean squares. Its MSE warm-up gets the 10 % rule as well
+   (added 2026-12-03, after the follow-up node's heads were still improving
+   by ~19 % over the last 10 warm-up epochs while the NLL phase passed).
+   With ``--shallow-warmup-trainer mace`` the warm-up is its own MACE run
+   (``shallow_nll_warmup``) and gets the same 10 % screen as any MACE
+   fine-tune.
 2. **Snapshot members, on held-out frames.** The last member's force RMSE on
    the in-distribution reference set may be at most 5 % below the previous
    member's. A larger fall means the convergence trend of exp-02 survived the
@@ -74,13 +80,13 @@ def mace_epoch_losses(path: Path) -> np.ndarray:
     return np.array([np.mean(losses[e]) for e in epochs])
 
 
-def shallow_epoch_losses(path: Path) -> np.ndarray:
-    """Training NLL of each epoch of the shallow ensemble's NLL phase."""
+def shallow_epoch_losses(path: Path, phase: str = "nll") -> np.ndarray:
+    """Training loss of each epoch of one phase of the shallow ensemble ("mse" warm-up or "nll")."""
     records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    nll = [float(r["train_loss"]) for r in records if r.get("phase") == "nll"]
-    if not nll:
+    losses = [float(r["train_loss"]) for r in records if r.get("phase") == phase]
+    if not losses and phase == "nll":
         raise ValueError(f"no NLL-phase epochs in {path}")
-    return np.array(nll)
+    return np.array(losses)
 
 
 def quarter_fall(losses: np.ndarray, relative: bool = True) -> dict:
@@ -134,6 +140,13 @@ def check_run(run_root: Path) -> dict:
         result.update({"log": str(log.relative_to(run_root)), "loss": "Gaussian NLL per component",
                        "limit": NLL_FALL_MAX})
         result["screen_passed"] = result["fall"] is not None and result["fall"] <= NLL_FALL_MAX
+        warmup = shallow_epoch_losses(log, "mse")
+        if len(warmup):
+            w = quarter_fall(warmup)
+            w.update({"loss": "per-head force MSE", "limit": LOSS_FALL_MAX,
+                      "screen_passed": w["fall"] is not None and w["fall"] <= LOSS_FALL_MAX})
+            result["warmup"] = w
+            result["screen_passed"] = result["screen_passed"] and w["screen_passed"]
         models[name] = result
     out: dict = {"run": str(run_root), "models": models,
                  "screen_passed": all(m["screen_passed"] for m in models.values())}
@@ -167,6 +180,11 @@ def main() -> None:
                                                    else f"{m['fall']:+.3f} nats")
             verdict = "pass" if m["screen_passed"] else "run the control (rule 3)"
             print(f"  {name:32s} {m['epochs']:4d} epochs  third-to-last-quarter fall {fall:>12s}  {verdict}")
+            if "warmup" in m:
+                w = m["warmup"]
+                wfall = "n/a" if w["fall"] is None else f"{100 * w['fall']:+.1f} %"
+                print(f"  {'  its MSE warm-up':32s} {w['epochs']:4d} epochs  third-to-last-quarter fall {wfall:>12s}  "
+                      f"{'pass' if w['screen_passed'] else 'still falling'}")
         if "snapshot_members" in result:
             s = result["snapshot_members"]
             print(f"  snapshot members on {s['set']}: last two fall {100 * s['fall']:+.1f} %  "
