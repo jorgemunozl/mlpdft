@@ -131,7 +131,9 @@ def load_runs(run_dirs: list[Path]) -> tuple[dict, dict]:
             roles = run_roles
         elif run_roles != roles:
             raise ValueError(f"{run}: set roles differ from the first run")
-        for arm in report["arms"]:
+        for arm, entry in report["arms"].items():
+            if "variant_of" in entry:  # matched-size and warm-up variants of uq_evaluate: not pooled here
+                continue
             for name in run_roles:
                 path = ev / arm / f"{name}.npz"
                 if not path.is_file():
