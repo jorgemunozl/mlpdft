@@ -111,13 +111,60 @@ def block_bootstrap(stat: Callable[[np.ndarray], float], block: np.ndarray, n_bo
     return float(np.percentile(values, tail)), float(np.percentile(values, 100 - tail))
 
 
-def _select(err: np.ndarray, sigma: np.ndarray, frame: np.ndarray, frames: np.ndarray):
-    """Atoms of the chosen frames, with frames renumbered 0..len(frames)-1 (repeats allowed)."""
+def _atoms_of(frame: np.ndarray, frames: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Atom indices of the chosen frames and their frame numbers 0..len(frames)-1 (repeats allowed)."""
     starts = np.searchsorted(frame, np.arange(frame.max() + 2))
     pieces = [np.arange(starts[f], starts[f + 1]) for f in frames]
     idx = np.concatenate(pieces)
     new_frame = np.repeat(np.arange(len(frames)), [len(p) for p in pieces])
+    return idx, new_frame
+
+
+def _select(err: np.ndarray, sigma: np.ndarray, frame: np.ndarray, frames: np.ndarray):
+    """Atoms of the chosen frames, with frames renumbered 0..len(frames)-1 (repeats allowed)."""
+    idx, new_frame = _atoms_of(frame, frames)
     return err[idx], sigma[idx], new_frame
+
+
+def set_metrics(e: np.ndarray, s: np.ndarray, fr: np.ndarray, alpha: float | None = None,
+                conformal_q: float | None = None, target: float = 0.9) -> dict:
+    """Point metrics of one set: accuracy, ranking, raw and (given alpha, q) calibrated calibration."""
+    ae, an = per_atom(e, s)
+    fe, fs = per_frame(e, s, fr)
+    row = {"force_rmse": float(np.sqrt(np.mean(e ** 2))), "force_mae": float(np.mean(np.abs(e))),
+           "spearman_atom": spearman(ae, an), "spearman_frame": spearman(fe, fs),
+           "nll_raw": gaussian_nll(e, s), "miscal_area_raw": miscalibration_area(e, s),
+           "coverage_1sigma_raw": coverage(e, s, 1.0), "coverage_2sigma_raw": coverage(e, s, 2.0)}
+    if alpha is not None:
+        row.update({"nll_cal": gaussian_nll(e, alpha * s), "miscal_area_cal": miscalibration_area(e, alpha * s),
+                    "coverage_1sigma_cal": coverage(e, alpha * s, 1.0),
+                    "coverage_2sigma_cal": coverage(e, alpha * s, 2.0)})
+    if conformal_q is not None:
+        row[f"conformal_coverage_{int(round(100 * target))}"] = coverage(e, s, conformal_q)
+    return row
+
+
+def bootstrap_frames(block: np.ndarray, n_boot: int, seed: int = 0):
+    """The frame indices of each block-bootstrap draw (whole blocks with replacement).
+
+    ``summarize`` and ``summarize_subsets`` draw from this same sequence, so for
+    one set and ``n_boot`` every arm, variant and member subset sees the same draws.
+    """
+    rng = np.random.default_rng(seed)
+    labels = np.unique(block)
+    members = {b: np.flatnonzero(block == b) for b in labels}
+    for _ in range(n_boot):
+        pick = rng.choice(labels, size=len(labels), replace=True)
+        yield np.concatenate([members[b] for b in pick])
+
+
+def _percentile_intervals(samples: dict[str, list[float]]) -> dict[str, list[float]]:
+    out = {}
+    for k, values in samples.items():
+        v = np.asarray(values, dtype=float)
+        v = v[np.isfinite(v)]
+        out[k] = [float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5))] if len(v) else [float("nan")] * 2
+    return out
 
 
 def summarize(err: np.ndarray, sigma: np.ndarray, frame: np.ndarray, block: np.ndarray, *,
@@ -131,39 +178,58 @@ def summarize(err: np.ndarray, sigma: np.ndarray, frame: np.ndarray, block: np.n
         raise ValueError("atoms must be grouped by frame in increasing order")
     out: dict = {"n_frames": int(frame.max()) + 1, "n_atoms": int(len(frame)),
                  "n_blocks": int(len(np.unique(block)))}
-
-    def metrics(e, s, fr) -> dict:
-        ae, an = per_atom(e, s)
-        fe, fs = per_frame(e, s, fr)
-        row = {"force_rmse": float(np.sqrt(np.mean(e ** 2))), "force_mae": float(np.mean(np.abs(e))),
-               "spearman_atom": spearman(ae, an), "spearman_frame": spearman(fe, fs),
-               "nll_raw": gaussian_nll(e, s), "miscal_area_raw": miscalibration_area(e, s),
-               "coverage_1sigma_raw": coverage(e, s, 1.0), "coverage_2sigma_raw": coverage(e, s, 2.0)}
-        if alpha is not None:
-            row.update({"nll_cal": gaussian_nll(e, alpha * s), "miscal_area_cal": miscalibration_area(e, alpha * s),
-                        "coverage_1sigma_cal": coverage(e, alpha * s, 1.0),
-                        "coverage_2sigma_cal": coverage(e, alpha * s, 2.0)})
-        if conformal_q is not None:
-            row[f"conformal_coverage_{int(round(100 * target))}"] = coverage(e, s, conformal_q)
-        return row
-
-    out["point"] = metrics(err, sigma, frame)
+    out["point"] = set_metrics(err, sigma, frame, alpha, conformal_q, target)
     keys = list(out["point"])
-    rng = np.random.default_rng(0)
-    labels = np.unique(block)
-    members = {b: np.flatnonzero(block == b) for b in labels}
     samples: dict[str, list[float]] = {k: [] for k in keys}
-    for _ in range(n_boot):
-        pick = rng.choice(labels, size=len(labels), replace=True)
-        resampled = metrics(*_select(err, sigma, frame, np.concatenate([members[b] for b in pick])))
+    for frames in bootstrap_frames(block, n_boot):
+        resampled = set_metrics(*_select(err, sigma, frame, frames), alpha, conformal_q, target)
         for k in keys:
             samples[k].append(resampled[k])
-    out["ci95"] = {}
-    for k in keys:
-        v = np.asarray(samples[k], dtype=float)
-        v = v[np.isfinite(v)]
-        out["ci95"][k] = ([float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5))]
-                          if len(v) else [float("nan"), float("nan")])
+    out["ci95"] = _percentile_intervals(samples)
+    return out
+
+
+def summarize_subsets(errs: list[np.ndarray], sigmas: list[np.ndarray], frame: np.ndarray,
+                      block: np.ndarray, *, alphas: list[float | None] | None = None,
+                      conformal_qs: list[float | None] | None = None, target: float = 0.9,
+                      n_boot: int = 1000) -> dict:
+    """``summarize`` of several (err, sigma) pairs of one set, averaged over the pairs.
+
+    Each pair is one member subset of an ensemble, scored with its own
+    calibration constants (``alphas[i]``, ``conformal_qs[i]``). The point
+    estimate of a metric is its mean over the subsets; for the interval, every
+    bootstrap draw (the draws of ``summarize``, shared by all subsets) averages
+    the metric over the subsets, and the percentiles are taken of those
+    averages, so the interval is that of the subset-averaged quantity. A metric
+    undefined (NaN) for one subset is undefined for the average. With a single
+    pair this equals ``summarize``. ``subset_points`` keeps each subset's point
+    metrics.
+    """
+    if np.any(np.diff(frame) < 0):
+        raise ValueError("atoms must be grouped by frame in increasing order")
+    if len(errs) != len(sigmas) or not errs:
+        raise ValueError("need one sigma per err, and at least one subset")
+    n = len(errs)
+    alphas = list(alphas) if alphas is not None else [None] * n
+    qs = list(conformal_qs) if conformal_qs is not None else [None] * n
+    if len(alphas) != n or len(qs) != n:
+        raise ValueError("need one alpha and one conformal q per subset")
+    out: dict = {"n_frames": int(frame.max()) + 1, "n_atoms": int(len(frame)),
+                 "n_blocks": int(len(np.unique(block))), "n_subsets": n}
+    points = [set_metrics(e, s, frame, a, q, target) for e, s, a, q in zip(errs, sigmas, alphas, qs)]
+    keys = list(points[0])
+    if any(list(p) != keys for p in points):
+        raise ValueError("subsets must all be calibrated, or all not")
+    out["point"] = {k: float(np.mean([p[k] for p in points])) for k in keys}
+    samples: dict[str, list[float]] = {k: [] for k in keys}
+    for frames in bootstrap_frames(block, n_boot):
+        idx, new_frame = _atoms_of(frame, frames)  # one selection, shared by every subset
+        draws = [set_metrics(e[idx], s[idx], new_frame, a, q, target)
+                 for e, s, a, q in zip(errs, sigmas, alphas, qs)]
+        for k in keys:
+            samples[k].append(float(np.mean([d[k] for d in draws])))
+    out["ci95"] = _percentile_intervals(samples)
+    out["subset_points"] = points
     return out
 
 

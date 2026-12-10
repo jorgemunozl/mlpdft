@@ -29,7 +29,21 @@ and set it saves per-atom errors and uncertainties, then computes
   only the training pool's Li and F, so the boron sets) is skipped for that
   arm and recorded as such; the zero-shot model covers every element;
 * bootstrap blocks are replicas (``run``) when a set has several runs,
-  otherwise time blocks of ``--block-steps`` SCF steps.
+  otherwise time blocks of ``--block-steps`` SCF steps;
+* matched-size variants (off with ``--no-subsets``): an ensemble of M members
+  is also scored on every k-member subset for each k in ``SUBSET_SIZES``
+  below M, reusing the members' predictions (no model is run again). Each
+  subset predicts with the mean and the sample spread (ddof = 1) of its k
+  members, fits its own alpha and conformal q on the calibration set, and is
+  scored like the full arm; metrics are averaged over the C(M, k) subsets, and
+  their intervals are percentiles of that average over the shared bootstrap
+  draws (``uq_metrics.summarize_subsets``). They are reported as
+  ``<arm>@k<k>`` with ``variant_of`` the arm, and write no ``.npz``;
+* the shallow ensemble's MACE warm-up model (four heads on every frame, force
+  loss), when its run record names one that exists, is evaluated as the extra
+  ensemble ``shallow-warmup`` (``variant_of`` ``shallow-nll``), with its own
+  subsets; otherwise it is skipped with the reason printed and recorded under
+  ``variants_skipped`` (off with ``--no-shallow-warmup``).
 
 Models are evaluated in batches of frames on the GPU; the bootstrap of the
 different sets runs in parallel CPU processes.
@@ -42,9 +56,11 @@ Usage
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import multiprocessing
 import os
+import re
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -56,6 +72,9 @@ from mlpdft import timing, uq_metrics
 FORCES_KEY = "REF_forces"
 ENERGY_KEY = "REF_energy"
 BATCH_SIZE = 16  # frames per forward pass when evaluating a model
+SUBSET_SIZES = (2, 3)  # matched-size variants: every k-member subset, for k below the arm's size
+SHALLOW_ARM = "shallow-nll"
+WARMUP_VARIANT = "shallow-warmup"
 
 
 class UnsupportedElements(ValueError):
@@ -220,6 +239,98 @@ def load_arms(run_dir: Path, zero_shot: bool = True) -> dict:
     return arms
 
 
+def subset_sizes(n_members: int) -> list[int]:
+    """Subset sizes scored for an ensemble of ``n_members``: each k of ``SUBSET_SIZES`` below it, largest first."""
+    return sorted((k for k in SUBSET_SIZES if k < n_members), reverse=True)
+
+
+def variant_name(arm: str, k: int) -> str:
+    return f"{arm}@k{k}"
+
+
+def _shallow_record(base: Path) -> dict | None:
+    """The shallow-nll run record: its own file, else its entry in ``experiment_manifest.json``."""
+    own = base / "shallow_nll" / "shallow_nll_record.json"
+    try:
+        if own.is_file():
+            return json.loads(own.read_text())
+        manifest = base / "experiment_manifest.json"
+        if manifest.is_file():
+            runs = json.loads(manifest.read_text()).get("runs", [])
+            return next((r for r in runs if isinstance(r, dict) and r.get("arm") == SHALLOW_ARM), None)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def shallow_warmup_arm(arm: dict) -> tuple[dict | None, str]:
+    """The shallow ensemble's warm-up model as an ensemble of its heads, or (None, why not).
+
+    ``uq_compare`` records the warm-up under ``warmup`` in the arm's run
+    record (``model``: the path on the training machine, ``run``: its run
+    directory below the run root). The copy under this run directory is
+    preferred, so a run moved off the cluster still finds it; the recorded path
+    is the fallback. The heads are those of the shallow-nll arm.
+    """
+    base = Path(arm.get("_base", "."))
+    record = _shallow_record(base)
+    if record is None:
+        return None, f"no shallow-nll run record under {base}"
+    warmup = record.get("warmup") or {}
+    if not warmup.get("model"):
+        trainer = warmup.get("trainer", "unknown")
+        return None, f"the shallow-nll recipe saved no warm-up model (warm-up trainer: {trainer})"
+    candidates = []
+    if warmup.get("run"):
+        candidates.append(base / warmup["run"] / "models" / f"{warmup['run']}.model")
+    recorded = Path(warmup["model"])
+    candidates.append(recorded if recorded.is_absolute() else base / recorded)
+    found = next((c for c in candidates if c.is_file()), None)
+    if found is None:
+        return None, "warm-up model file not found (looked at " + ", ".join(str(c) for c in candidates) + ")"
+    heads = [m.get("head") for m in arm["members"]]
+    return {"kind": "ensemble", "method": "shallow_nll_warmup", "_base": str(base),
+            "variant_of": arm.get("_name", SHALLOW_ARM),
+            "variant": {"kind": "warmup", "model": str(found), "epochs": warmup.get("epochs"),
+                        "trainer": warmup.get("trainer"),
+                        "uncertainty": "sample std (ddof=1) of the heads, as mhc"},
+            "members": [{"name": f"warmup_{h}", "model_path": str(found.resolve()), "head": h} for h in heads]}, ""
+
+
+def add_shallow_warmup(arms: dict) -> tuple[dict, dict]:
+    """Insert ``shallow-warmup`` after the shallow-nll arm when its model exists; never fails."""
+    out, skipped = {}, {}
+    for name, arm in arms.items():
+        out[name] = arm
+        if name != SHALLOW_ARM:
+            continue
+        try:
+            warmup, reason = shallow_warmup_arm({**arm, "_name": name})
+        except Exception as exc:  # a malformed record must not stop the evaluation
+            warmup, reason = None, f"could not read the warm-up record: {exc!r}"
+        if warmup is None:
+            print(f"[uq_evaluate] skipping variant {WARMUP_VARIANT}: {reason}", flush=True)
+            skipped[WARMUP_VARIANT] = reason
+        elif WARMUP_VARIANT in arms:
+            skipped[WARMUP_VARIANT] = f"an arm is already named {WARMUP_VARIANT}"
+            print(f"[uq_evaluate] skipping variant {WARMUP_VARIANT}: {skipped[WARMUP_VARIANT]}", flush=True)
+        else:
+            out[WARMUP_VARIANT] = warmup
+    return out, skipped
+
+
+def _mean_tree(values: list):
+    """Element-wise mean of equally shaped dicts / lists of numbers; equal entries are kept as they are."""
+    first = values[0]
+    if isinstance(first, dict):
+        return {k: _mean_tree([v[k] for v in values]) for k in first}
+    if isinstance(first, (list, tuple)):
+        return [_mean_tree(list(column)) for column in zip(*values)]
+    if all(v == first for v in values) or isinstance(first, (str, bool)) or first is None:
+        return first
+    return float(np.mean(values))
+
+
 def orx_report(payload: dict) -> None:
     print("::orx:: " + json.dumps(payload), flush=True)
 
@@ -230,21 +341,133 @@ def _summarize_task(args: tuple) -> dict:
                                 target=target, n_boot=n_boot)
 
 
-def _summaries(tasks: dict[str, tuple], workers: int) -> dict[str, dict]:
-    """``uq_metrics.summarize`` for every set, in parallel processes when ``workers`` > 1."""
+def _summarize_subsets_task(args: tuple) -> dict:
+    errs, sigmas, frame, block, alphas, qs, target, n_boot = args
+    return uq_metrics.summarize_subsets(errs, sigmas, frame, block, alphas=alphas, conformal_qs=qs,
+                                        target=target, n_boot=n_boot)
+
+
+def _summaries(tasks: dict, workers: int, task=_summarize_task) -> dict:
+    """``task`` (default ``uq_metrics.summarize``) for every set, in parallel processes when ``workers`` > 1."""
     if workers <= 1 or len(tasks) <= 1:
-        return {name: _summarize_task(args) for name, args in tasks.items()}
+        return {name: task(args) for name, args in tasks.items()}
     context = multiprocessing.get_context("spawn")  # never fork a process holding a CUDA context
     with ProcessPoolExecutor(max_workers=min(workers, len(tasks)), mp_context=context) as pool:
-        futures = {name: pool.submit(_summarize_task, args) for name, args in tasks.items()}
+        futures = {name: pool.submit(task, args) for name, args in tasks.items()}
         return {name: future.result() for name, future in futures.items()}
+
+
+def _orx_rows(arm_name: str, name: str, row: dict, id_test: str | None) -> None:
+    p = row.get("point", row)
+    m = {"arm": arm_name, "set": name, "force_rmse_meV": round(1000 * p["force_rmse"], 3)}
+    if "spearman_frame" in p:
+        m.update({"rho_frame": round(p["spearman_frame"], 4), "rho_atom": round(p["spearman_atom"], 4),
+                  "miscal": round(p.get("miscal_area_cal", p["miscal_area_raw"]), 4)})
+    if "shift_auroc_vs_id" in row:
+        m["auroc"] = round(row["shift_auroc_vs_id"], 4)
+    orx_report({"row": "results", "m": m})
+    if name == id_test:
+        key = re.sub(r"[^0-9A-Za-z_]", "_", arm_name)  # committee-scratch -> committee_scratch, mhc@k3 -> mhc_k3
+        signals = {f"force_rmse_{key}": m["force_rmse_meV"]}
+        if "rho_frame" in m:
+            signals[f"rho_frame_{key}"] = m["rho_frame"]
+        orx_report({"m": signals})
+
+
+def subset_variants(arm_name: str, arm: dict, member_data: dict, *, calibration: str | None,
+                    id_test: str | None, blocks: dict, roles: dict, skipped: dict, target: float,
+                    n_boot: int, workers: int = 1) -> dict[str, dict]:
+    """Reports of ``<arm>@k<k>`` for every k of ``subset_sizes``, from the members' saved predictions.
+
+    ``member_data[set]`` holds ``members`` (M, atoms, 3), ``ref`` (atoms, 3),
+    ``frame`` and, when energies are scored, ``energy_members`` (M, frames),
+    ``ref_energy`` and ``n_atoms``. A k-subset is scored as the full arm is: the
+    mean of its members predicts, their sample standard deviation (ddof = 1)
+    is the uncertainty, alpha (NLL) and the conformal q are fitted on the
+    calibration set for that subset. Every metric is averaged over the C(M, k)
+    subsets; bootstrap intervals come from ``uq_metrics.summarize_subsets``.
+    """
+    if not member_data:
+        return {}
+    n_members = next(iter(member_data.values()))["members"].shape[0]
+    names = [m.get("name", str(i)) for i, m in enumerate(arm.get("members", []))]
+    if len(names) != n_members:
+        names = [str(i) for i in range(n_members)]
+    plans = {variant_name(arm_name, k): list(itertools.combinations(range(n_members), k))
+             for k in subset_sizes(n_members)}
+    if not plans:
+        return {}
+
+    def pred(d: dict, combo: tuple) -> tuple[np.ndarray, np.ndarray]:
+        chosen = d["members"][list(combo)]
+        return chosen.mean(axis=0) - d["ref"], chosen.std(axis=0, ddof=1)
+
+    reports, tasks, preds = {}, {}, {}
+    for variant, combos in plans.items():
+        preds[variant] = {name: [pred(d, c) for c in combos] for name, d in member_data.items()}
+        alphas = qs = [None] * len(combos)
+        if calibration in member_data:
+            alphas = [uq_metrics.nll_scale(e, s) for e, s in preds[variant][calibration]]
+            qs = [uq_metrics.conformal_multiplier(e, s, target) for e, s in preds[variant][calibration]]
+        for name, pairs in preds[variant].items():
+            tasks[(variant, name)] = ([e for e, _ in pairs], [s for _, s in pairs], member_data[name]["frame"],
+                                      blocks[name][0], alphas, qs, target, n_boot)
+        reports[variant] = {
+            "variant_of": arm_name,
+            "variant": {"kind": "member_subsets", "k": len(combos[0]), "of_members": n_members,
+                        "n_subsets": len(combos), "subsets": [[names[i] for i in c] for c in combos],
+                        "prediction": "mean of the k members",
+                        "uncertainty": "sample std (ddof=1) of the k members",
+                        "calibration": "alpha and conformal q fitted per subset on the calibration set",
+                        "aggregation": "metrics averaged over the subsets; ci95 = percentiles of the "
+                                       "subset average over shared bootstrap draws"},
+            "alpha": None if alphas[0] is None else float(np.mean(alphas)),
+            "conformal_q": None if qs[0] is None else float(np.mean(qs)),
+            "alpha_subsets": alphas, "conformal_q_subsets": qs, "sets": {}}
+    with timing.timed({"kind": "bootstrap_subsets", "arm": arm_name, "variants": len(plans),
+                       "tasks": len(tasks), "n_boot": n_boot, "workers": workers}):
+        summaries = _summaries(tasks, workers, task=_summarize_subsets_task)
+    for variant, combos in plans.items():
+        for name, d in member_data.items():
+            pairs = preds[variant][name]
+            row = summaries[(variant, name)]
+            row["risk_coverage"] = _mean_tree([uq_metrics.risk_coverage(e, s, d["frame"]) for e, s in pairs])
+            if id_test in member_data and name != id_test:
+                f_id = member_data[id_test]["frame"]
+                id_pairs = preds[variant][id_test]
+                row["shift_auroc_vs_id"] = float(np.mean([
+                    uq_metrics.shift_auroc(s_id, f_id, s, d["frame"]) for (_, s_id), (_, s) in zip(id_pairs, pairs)]))
+                row["shift_growth"] = _mean_tree([uq_metrics.shift_growth(e, s, e_id, s_id)
+                                                  for (e_id, s_id), (e, s) in zip(id_pairs, pairs)])
+            member_err = d["members"] - d["ref"][None]
+            diversity = _mean_tree([uq_metrics.ensemble_diversity(member_err[list(c)]) for c in combos])
+            diversity.pop("member_rmse", None)  # per-member lists differ between subsets
+            row["diversity"] = diversity
+            if blocks[name][1].startswith("time blocks"):
+                row["block_rmse"] = _mean_tree([uq_metrics.block_rmse(e, d["frame"], blocks[name][0])
+                                                for e, _ in pairs])
+            if d.get("energy_members") is not None:
+                e_members = np.asarray(d["energy_members"])
+                row["energy"] = _mean_tree([uq_metrics.energy_summary(
+                    (e_members[list(c)].mean(axis=0) - d["ref_energy"]) / d["n_atoms"],
+                    e_members[list(c)].std(axis=0, ddof=1) / d["n_atoms"]) for c in combos])
+            row.update({"role": roles[name], "blocks": blocks[name][1]})
+            reports[variant]["sets"][name] = row
+        for name, missing in skipped.items():
+            reports[variant]["sets"][name] = {"skipped": f"elements {missing} are not in the model",
+                                              "role": roles[name]}
+    return reports
 
 
 def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block_steps: int,
              n_boot: int, target: float, predictor=predict, report_orx: bool = False,
              max_frames: int | None = None, zero_shot: bool = True, workers: int = 1,
-             orx_rows_only: bool = False) -> dict:
+             orx_rows_only: bool = False, subsets: bool = True, shallow_warmup: bool = True) -> dict:
+    """Evaluate every arm (and, unless switched off, its matched-size variants) on every set."""
     arms = load_arms(run_dir, zero_shot=zero_shot)
+    variants_skipped: dict = {}
+    if shallow_warmup:
+        arms, variants_skipped = add_shallow_warmup(arms)
     sets = json.loads((dataset_dir / "manifest.json").read_text())["sets"]
     eval_sets = {name: s for name, s in sets.items() if s["role"] not in ("train", "monitor")}
     calibration = next((n for n, s in eval_sets.items() if s["role"] == "calibration"), None)
@@ -260,6 +483,10 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
     out_dir = run_dir / "evaluation"
     report: dict = {"calibration_set": calibration, "id_reference_set": id_test, "id_reference_note": id_note,
                     "conformal_target": target, "dtype": dtype, "arms": {}}
+    if subsets:
+        report["subset_sizes"] = list(SUBSET_SIZES)
+    if variants_skipped:
+        report["variants_skipped"] = variants_skipped
     total, done = len(arms) * len(frames), 0
     progress = report_orx and not orx_rows_only  # the run script reports its own progress
     if progress:
@@ -269,6 +496,7 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
         diversity = {}
         energies = {}
         skipped = {}
+        member_data = {}  # per set, what the k-member subsets are scored from
         for name, fr in frames.items():
             ref = np.concatenate([a.arrays[FORCES_KEY] for a in fr])
             try:
@@ -296,8 +524,14 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
                 arrays["member_err"] = member_err.astype(np.float32)
                 diversity[name] = uq_metrics.ensemble_diversity(member_err)
             ref_energy = np.array([float(a.info.get(ENERGY_KEY, np.nan)) for a in fr])
+            n_atoms = np.array([len(a) for a in fr], dtype=float)
+            if subsets and members is not None and subset_sizes(len(members)):
+                member_data[name] = {"members": members, "ref": ref, "frame": frame}
+                if (energy is not None and energy.get("members") is not None
+                        and np.all(np.isfinite(ref_energy))):
+                    member_data[name].update({"energy_members": np.asarray(energy["members"]),
+                                              "ref_energy": ref_energy, "n_atoms": n_atoms})
             if energy is not None and np.all(np.isfinite(ref_energy)):
-                n_atoms = np.array([len(a) for a in fr], dtype=float)
                 e_err = (np.asarray(energy["energy"]) - ref_energy) / n_atoms
                 e_sigma = None if energy.get("sigma") is None else np.asarray(energy["sigma"]) / n_atoms
                 arrays["energy_err"] = e_err
@@ -320,6 +554,8 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
                            "workers": workers}):
             summaries = _summaries(tasks, workers)
         arm_report = {"alpha": alpha, "conformal_q": q, "sets": {}}
+        if "variant_of" in arm:  # the shallow warm-up; full arms get no new keys
+            arm_report = {"variant_of": arm["variant_of"], "variant": arm.get("variant", {}), **arm_report}
         for name, (err, sigma, frame) in preds.items():
             if sigma is None:
                 row = {"force_rmse": float(np.sqrt(np.mean(err ** 2))), "force_mae": float(np.mean(np.abs(err))),
@@ -340,24 +576,23 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
             row.update({"role": eval_sets[name]["role"], "blocks": blocks[name][1]})
             arm_report["sets"][name] = row
             if report_orx:
-                p = row.get("point", row)
-                m = {"arm": arm_name, "set": name, "force_rmse_meV": round(1000 * p["force_rmse"], 3)}
-                if "spearman_frame" in p:
-                    m.update({"rho_frame": round(p["spearman_frame"], 4), "rho_atom": round(p["spearman_atom"], 4),
-                              "miscal": round(p.get("miscal_area_cal", p["miscal_area_raw"]), 4)})
-                if "shift_auroc_vs_id" in row:
-                    m["auroc"] = round(row["shift_auroc_vs_id"], 4)
-                orx_report({"row": "results", "m": m})
-                if name == id_test:
-                    key = arm_name.replace("-", "_")
-                    signals = {f"force_rmse_{key}": m["force_rmse_meV"]}
-                    if "rho_frame" in m:
-                        signals[f"rho_frame_{key}"] = m["rho_frame"]
-                    orx_report({"m": signals})
+                _orx_rows(arm_name, name, row, id_test)
         for name, missing in skipped.items():
             arm_report["sets"][name] = {"skipped": f"elements {missing} are not in the model",
                                         "role": eval_sets[name]["role"]}
         report["arms"][arm_name] = arm_report
+        if member_data:
+            variants = subset_variants(arm_name, arm, member_data, calibration=calibration, id_test=id_test,
+                                       blocks=blocks, roles={n: s["role"] for n, s in eval_sets.items()},
+                                       skipped=skipped, target=target, n_boot=n_boot, workers=workers)
+            for variant, variant_report in variants.items():
+                if variant in report["arms"] or variant in arms:
+                    raise SystemExit(f"variant {variant} clashes with an arm of the same name")
+                report["arms"][variant] = variant_report
+                if report_orx:
+                    for name, row in variant_report["sets"].items():
+                        if "skipped" not in row:
+                            _orx_rows(variant, name, row, id_test)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "metrics.json").write_text(json.dumps(report, indent=2))
     return report
@@ -366,6 +601,8 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
 def print_summary(report: dict) -> None:
     print(f"calibration set: {report['calibration_set']}; in-distribution reference: "
           f"{report['id_reference_set']} ({report['id_reference_note']})")
+    for variant, reason in report.get("variants_skipped", {}).items():
+        print(f"{variant:20s} skipped: {reason}")
     for arm, ar in report["arms"].items():
         for name, row in ar["sets"].items():
             if "skipped" in row:
@@ -380,6 +617,8 @@ def print_summary(report: dict) -> None:
             if "diversity" in row:
                 d = row["diversity"]
                 line += f"  err-corr {d['error_correlation']:.2f}  mean/best {d['mean_gain']:.2f}"
+            if "n_subsets" in row:
+                line += f"  [mean of {row['n_subsets']} subsets of {ar['variant_of']}]"
             if "energy" in row:
                 line += f"  E RMSE (centred) {1000 * row['energy']['energy_rmse_centred']:.2f} meV/atom"
             print(line)
@@ -407,6 +646,10 @@ def main() -> None:
                     help="feature rows per LLPR backward pass (see mlpdft.llpr)")
     ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1),
                     help="CPU processes for the bootstrap (1 = in process)")
+    ap.add_argument("--no-subsets", action="store_true",
+                    help="do not score the k-member subsets of each ensemble (<arm>@k<k> variants)")
+    ap.add_argument("--no-shallow-warmup", action="store_true",
+                    help="do not evaluate the shallow ensemble's warm-up model (shallow-warmup variant)")
     args = ap.parse_args()
     if args.device == "cuda":
         import torch
@@ -421,7 +664,8 @@ def main() -> None:
                       block_steps=args.block_steps, n_boot=args.n_boot, target=args.conformal_target,
                       report_orx=args.report_orx, max_frames=args.max_frames_per_set,
                       zero_shot=not args.no_zero_shot, workers=args.workers,
-                      orx_rows_only=args.orx_rows_only)
+                      orx_rows_only=args.orx_rows_only, subsets=not args.no_subsets,
+                      shallow_warmup=not args.no_shallow_warmup)
     print_summary(report)
 
 
