@@ -53,14 +53,18 @@ All arms start from MACE-OMAT-medium.
     labels. MACE trains every MHC head on every batch, so each MHC head gets
     about 3,750 optimiser updates, and so do the probe and each shallow head
     at the same epochs (ADR-0009, 2026-12-03; the 15 epochs used before gave
-    them a quarter of that). The shallow ensemble's first 30 epochs are its
-    MSE warm-up (`--shallow-warmup-fraction 0.5`);
+    them a quarter of that). The shallow ensemble first trains its heads for
+    60 epochs with MACE's own trainer (the MHC recipe, every head on every
+    frame), then for 30 epochs on the Gaussian NLL from lr 5e-4
+    (`--shallow-epochs 90 --shallow-warmup-fraction 0.6667
+    --shallow-warmup-trainer mace --shallow-nll-lr 5e-4`, ADR-0009,
+    2026-12-04);
   - other rungs keep the number of optimizer steps, not the number of epochs,
     so small rungs are not under-trained. Full fine-tunes run `--epochs` 204,
     102 and 33 at 250, 500 and 1,536 labels, so the snapshot cycles are 68, 34
     and 11 epochs, each with one burn-in cycle (ADR-0007, revised
-    2026-11-29). Frozen-body arms, MHC, shallow-nll and probe alike, run 240,
-    120 and 39 epochs (ADR-0007, revised 2026-12-03);
+    2026-11-29). MHC and probe run 240, 120 and 39 epochs (ADR-0007, revised
+    2026-12-03); shallow-nll runs 360, 180 and 59, two thirds of them warm-up;
   - every model passes the convergence check of ADR-0009 rule 1, which the
     runner applies after each arm group (`convergence.json`). An arm that
     fails its screen gets one control run with twice the epochs.
@@ -75,12 +79,12 @@ Each node changes only `LABELS`, `SEEDS` and the epoch options of
 `EXTRA_ARGS` in `configs/shift_ladder/node.env`; everything else is as in the
 baseline.
 
-| Rung (`LABELS`) | `--epochs` (snapshot cycle) | `--mhc-epochs` | `--shallow-epochs`, `--probe-epochs` |
+| Rung (`LABELS`) | `--epochs` (snapshot cycle) | `--mhc-epochs`, `--probe-epochs` | `--shallow-epochs` (warm-up + NLL) |
 |---:|---:|---:|---:|
-| 250 | 204 (68) | 240 | 240 |
-| 500 | 102 (34) | 120 | 120 |
-| 1,000 (baseline) | 51 (17) | 60 | 60 |
-| 1,536 | 33 (11) | 39 | 39 |
+| 250 | 204 (68) | 240 | 360 (240 + 120) |
+| 500 | 102 (34) | 120 | 180 (120 + 60) |
+| 1,000 (baseline) | 51 (17) | 60 | 90 (60 + 30) |
+| 1,536 | 33 (11) | 39 | 59 (39 + 20) |
 
 Each rung runs once per seed set: `SEEDS=123,124,125`, `223,224,225` and
 `323,324,325`. The 11 nodes after the baseline have their settings in
@@ -92,6 +96,21 @@ every batch, and the probe and the shallow heads see every batch. The
 1,000-label node with seed set 1 is the baseline. It ran on 2026-12-03 with
 the probe and the shallow ensemble at 15 epochs; its follow-up node reruns
 them at 60 and runs `committee-reinit` (ADR-0009, 2026-12-03).
+
+That node therefore comes from three runs in the results repository. Each arm
+is taken from the run below and never from another, because
+`baseline-1000-s1/metrics_all.json` still holds the superseded probe, LLPR and
+shallow-nll results (pre-flight audit, 2026-12-10):
+
+| Arm | Folder in the results repository | Code |
+|---|---|---|
+| zero-shot, committee, snapshots, mhc | `baseline-1000-s1` | d4cad27 |
+| frozen-probe, llpr | `followup-1000-s1` | 14085fa |
+| shallow-nll | `shallow-mace-1000-s1` | 84d7ed9 |
+
+The 11 cluster nodes run the tagged commit `cluster-run-1`, three first (one
+per new rung, seed set 1) and the other eight after their convergence screens
+are read (`assets/runs/run_shift_ladder_slurm.md`).
 
 ## Evaluation
 

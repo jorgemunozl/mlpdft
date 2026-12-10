@@ -3,8 +3,8 @@
 These are graphics processing unit (GPU) jobs for the SLURM job scheduler, one
 GPU per job:
 - 1 setup check (a minute or two, no training);
-- 1 smoke check;
-- 11 ladder nodes.
+- 1 smoke check (about 20 min), plus a 2-minute restart check;
+- 11 ladder nodes, about 11.5 h each on an A40, in two waves: 3 first, then 8.
 
 The two checks at 1,000 labels (`shallow-mace-1000-s1`, `forcefirst-1000-s1`)
 already ran on rented GPUs on 2026-12-05 and passed. Do not submit them here.
@@ -12,13 +12,13 @@ already ran on rented GPUs on 2026-12-05 and passed. Do not submit them here.
 Compute nodes may have no internet, so the jobs neither download nor upload
 anything. You prepare everything once on the login node (step 3). The jobs
 write their results to `run_outputs/<run id>/train`, and you upload them from
-the login node at the end (step 7).
+the login node as each job ends (step 8).
 
 ## Prerequisites
 
 | Requirement | Notes |
 |---|---|
-| **SLURM account with GPUs** | One GPU per job; 48 GB (A40/A6000/L40S/A100) is what the settings were sized on |
+| **SLURM account with A40 or A100 GPUs** | One GPU per job. The settings were sized and timed on a 48 GB A40. A 12-16 GB card runs out of memory, and a slower card can lose the last arms at the 24 h limit |
 | **Internet on the login node** | Python packages, the private dataset and the foundation model are fetched there; compute nodes need none |
 | **A shared file system** | The checkout, `~/.local/bin/uv` and uv's cache must be visible from the compute nodes (home or scratch) |
 | **Hugging Face token** | From the project owner; write access to the results repository |
@@ -33,16 +33,28 @@ the Python environment is about 6 GB, and each node's results are small.
 cd <your scratch folder>
 git clone https://github.com/jorgemunozl/mlpdft.git mlpdft-gpu
 cd mlpdft-gpu
-git checkout orx/re-init-committee-probe-and-shallow-nll-at-60-ep
+git checkout cluster-run-1
 ```
 
-Run every command below from this folder.
+`cluster-run-1` is a fixed tag, so every job runs the same code. Do not
+`git pull` while jobs are queued or running. Run every command below from this
+folder.
 
-## 2. Token and uv (once)
+## 2. Token, uv and the GPU type (once)
 
 ```bash
 printf '%s' '<token>' > ~/.hf_token && chmod 600 ~/.hf_token
 command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh   # installs to ~/.local/bin
+sinfo -o "%P %G" | grep -i gpu     # partitions and their GPU types
+```
+
+Clusters often mix GPU types in one partition. Find the A40 type name in the
+`sinfo` output, for example `gpu:a40:4`, and set `GPU=a40` (or `GPU=a100`).
+Every `sbatch` below passes `--gres=gpu:$GPU:1`, so no job lands on a smaller
+card.
+
+```bash
+GPU=a40   # the type name from sinfo
 ```
 
 ## 3. Stage on the login node (once, a few minutes)
@@ -61,60 +73,96 @@ Checks that a compute node sees the environment, the dataset and the model
 without internet. It does not train.
 
 ```bash
-sbatch --account=<account> --partition=<gpu partition> --time=00:15:00 \
+sbatch --account=<account> --partition=<gpu partition> --gres=gpu:$GPU:1 --time=00:15:00 \
   --export=ALL,NODE_ENV=configs/shift_ladder/smoke_cluster.env,RUN_ID=setup-check,SETUP_ONLY=1 \
   scripts/slurm_shift_ladder.sbatch
 ```
 
-The log `slurm-shift-ladder-<jobid>.out` must end with `setup only: OK`.
+The log `slurm-shift-ladder-<jobid>.out` must end with `setup only: OK`, and
+its `GPU:` line must name the A40 (or A100).
 
-## 5. Smoke check (about 20 min)
+## 5. Smoke check (about 20 min), then a restart check (2 min)
 
 ```bash
-sbatch --account=<account> --partition=<gpu partition> --time=01:00:00 \
-  --export=ALL,NODE_ENV=configs/shift_ladder/smoke_cluster.env,RUN_ID=smoke-cluster \
-  scripts/slurm_shift_ladder.sbatch
+smoke() {
+  sbatch --account=<account> --partition=<gpu partition> --gres=gpu:$GPU:1 --time=01:00:00 \
+    --export=ALL,NODE_ENV=configs/shift_ladder/smoke_cluster.env,RUN_ID=smoke-cluster \
+    scripts/slurm_shift_ladder.sbatch
+}
+smoke
 ```
 
 The log must end with `completed: shallow-nll committee-forcefirst` and
-`failed: none` (the line `offline: upload … skipped` is expected). If it does
-not, send me the log before going on.
+`failed: none` (the line `offline: upload … skipped` is expected).
 
-## 6. The 11 nodes
+Then submit `smoke` once more with the same run id. This checks that a stopped
+or requeued job resumes instead of starting over. The new log must say
+`finished on an earlier attempt, kept` for both groups and end with
+`failed: none` within a few minutes. If either check does not pass, send me
+the log before going on.
 
-Submit everything at once; the jobs are independent.
+## 6. Wave 1: three nodes (about 12 h)
+
+One node at each label count that has not been run yet. They show whether the
+training budgets converge at 250, 500 and 1,536 labels before the other eight
+nodes are spent on them.
 
 ```bash
-sub() {  # sub <settings file> <run id>
-  sbatch --account=<account> --partition=<gpu partition> --time=24:00:00 \
-    --export=ALL,NODE_ENV=$1,RUN_ID=$2 scripts/slurm_shift_ladder.sbatch
+sub() {  # sub <run id>
+  sbatch --account=<account> --partition=<gpu partition> --gres=gpu:$GPU:1 --time=24:00:00 \
+    --export=ALL,NODE_ENV=configs/shift_ladder/nodes/$1.env,RUN_ID=$1 \
+    scripts/slurm_shift_ladder.sbatch
 }
-for f in configs/shift_ladder/nodes/*.env; do
-  n=$(basename "$f" .env)
-  sub "$f" "$n"
-done
+for n in L250-s1 L500-s1 L1536-s1; do sub "$n"; done
 ```
 
-Expected time on an A40 (estimate): about 11 h for each node. Slower GPUs
-take longer. A job stops starting new steps 30 min before its time limit, and
-every step finished by then is already saved under `run_outputs/<run id>/train`.
+When each job ends, upload it (step 8) and tell me. I read the results and the
+convergence screens within a day. If a screen fails, I send you a setting to
+change before wave 2, so the remaining jobs do not repeat the problem.
 
-## 7. Upload from the login node
-
-When `squeue -u $USER` shows no jobs left:
+## 7. Wave 2: the other eight nodes (after my go-ahead)
 
 ```bash
-bash scripts/upload_results.sh
+for n in L250-s2 L250-s3 L500-s2 L500-s3 L1000-s2 L1000-s3 L1536-s2 L1536-s3; do sub "$n"; done
 ```
 
-It uploads every `run_outputs/*/train` (smoke check included) to the private
-results repository, without model checkpoints, and ends with
-`uploaded: <run ids>` and `not uploaded: none`.
+The jobs are independent; submit them all at once. Expected time on an A40:
+about 11.5 h for each node. A job stops starting new steps 30 min before its
+time limit, and every step finished by then is already saved under
+`run_outputs/<run id>/train`.
 
-## 8. Tell me
+## 8. Upload each node when it ends
 
-Send me the list of job ids, the last two lines of the upload, and any
+From the login node, as soon as a job leaves `squeue -u $USER`:
+
+```bash
+bash scripts/upload_results.sh <run id>      # for example L250-s1
+```
+
+It uploads `run_outputs/<run id>/train` to the private results repository,
+without model checkpoints, and ends with `uploaded: <run id>` and
+`not uploaded: none`. Uploading node by node means nothing waits on scratch
+for a week.
+
+## If a job stops early
+
+Submit it again with the same command, for example `sub L500-s2`. The job
+keeps every arm group that finished, evaluates a group whose training had
+finished, and trains again only the group that was cut off.
+
+To rerun one arm group on purpose, delete its folder and pass the group:
+
+```bash
+rm -rf run_outputs/L500-s2/train/committee
+sbatch --account=<account> --partition=<gpu partition> --gres=gpu:$GPU:1 --time=24:00:00 \
+  --export=ALL,NODE_ENV=configs/shift_ladder/nodes/L500-s2.env,RUN_ID=L500-s2,ARM_GROUPS=committee \
+  scripts/slurm_shift_ladder.sbatch
+```
+
+## 9. Tell me
+
+Send me the job ids, the last two lines of each upload, and any
 `slurm-shift-ladder-*.out` whose last lines show `failed:` with a name.
 
 If your compute nodes do have internet, you may add `OFFLINE=0` to each
-`--export` and skip step 7: the jobs then download and upload by themselves.
+`--export` and skip step 8: the jobs then download and upload by themselves.

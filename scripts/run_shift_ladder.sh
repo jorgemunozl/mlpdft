@@ -173,14 +173,34 @@ for group in "${groups[@]}"; do
     skipped+=("$group")
     continue
   fi
+  # A resubmission or requeue with the same RUN_ID resumes: a group evaluated
+  # on an earlier attempt is kept, one whose training finished (its
+  # arms_manifest.json exists) is only evaluated, and one left unfinished is
+  # trained again from scratch.
+  if [[ -f "$root/train/$gid/evaluation/metrics.json" ]]; then
+    printf 'group %s: finished on an earlier attempt, kept\n' "$group"
+    completed+=("$group")
+    done_groups=$((done_groups + 1))
+    report "{\"step\":$done_groups}"
+    continue
+  fi
   start=$SECONDS
   status=0
-  # shellcheck disable=SC2086  # EXTRA_ARGS holds several options
-  run_step "train $group" "$py" -m mlpdft.uq_compare \
-    --train-file "$data/train_rung.extxyz" --valid-file "$data/uqc_valid.extxyz" \
-    --calibration-file "$data/uqc_calibration.extxyz" --test-file "$data/uqc_test.extxyz" \
-    --arms "$group" --seeds "$SEEDS" --output-dir "$root/train" --run-id "$gid" \
-    --device cuda $EXTRA_ARGS || status=$?
+  if [[ -f "$root/train/$gid/arms_manifest.json" ]]; then
+    printf 'group %s: trained on an earlier attempt, evaluating only\n' "$group"
+  else
+    overwrite=""
+    if [[ -d "$root/train/$gid" ]]; then
+      printf 'group %s: unfinished folder from an earlier attempt, training again\n' "$group"
+      overwrite="--overwrite"
+    fi
+    # shellcheck disable=SC2086  # EXTRA_ARGS holds several options; overwrite may be empty
+    run_step "train $group" "$py" -m mlpdft.uq_compare \
+      --train-file "$data/train_rung.extxyz" --valid-file "$data/uqc_valid.extxyz" \
+      --calibration-file "$data/uqc_calibration.extxyz" --test-file "$data/uqc_test.extxyz" \
+      --arms "$group" --seeds "$SEEDS" --output-dir "$root/train" --run-id "$gid" \
+      --device cuda $overwrite $EXTRA_ARGS || status=$?
+  fi
   if (( status == 0 )); then
     zero_shot=--no-zero-shot
     [[ $group == zero-shot ]] && zero_shot=""
