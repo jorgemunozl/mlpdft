@@ -32,7 +32,9 @@ and set it saves per-atom errors and uncertainties, then computes
   otherwise time blocks of ``--block-steps`` SCF steps;
 * matched-size variants (off with ``--no-subsets``): an ensemble of M members
   is also scored on every k-member subset for each k in ``SUBSET_SIZES``
-  below M, reusing the members' predictions (no model is run again). Each
+  (2, 3, 4) below M, reusing the members' predictions (no model is run again):
+  a five-member committee gives ``@k4``, ``@k3`` and ``@k2``, a four-member
+  ensemble ``@k3`` and ``@k2``. Each
   subset predicts with the mean and the sample spread (ddof = 1) of its k
   members, fits its own alpha and conformal q on the calibration set, and is
   scored like the full arm; metrics are averaged over the C(M, k) subsets, and
@@ -72,7 +74,11 @@ from mlpdft import timing, uq_metrics
 FORCES_KEY = "REF_forces"
 ENERGY_KEY = "REF_energy"
 BATCH_SIZE = 16  # frames per forward pass when evaluating a model
-SUBSET_SIZES = (2, 3)  # matched-size variants: every k-member subset, for k below the arm's size
+# Matched-size variants: every k-member subset, for each k below the arm's size.
+# A 5-member committee is scored at k = 4, 3, 2; the 4-member ensembles (MHC,
+# shallow-nll, the snapshot run) at k = 3, 2; so every ensemble meets the
+# others at 4, 3 and 2 members.
+SUBSET_SIZES = (2, 3, 4)
 SHALLOW_ARM = "shallow-nll"
 WARMUP_VARIANT = "shallow-warmup"
 

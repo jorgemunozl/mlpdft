@@ -64,6 +64,12 @@ class Settings:
     snapshot_burn_in_cycles: int = 0
     snapshot_cycle_epochs: int | None = None
     scratch_epochs: int = 300
+    committee_members: int = 3  # one per seed of SEEDS
+
+
+def committee_members(env: dict[str, str]) -> int:
+    """Members of each committee arm: one per seed of ``SEEDS`` (3, uq_compare's default, if unset)."""
+    return len([seed for seed in env.get("SEEDS", "").split(",") if seed.strip()]) or 3
 
 
 def settings(env: dict[str, str]) -> Settings:
@@ -86,7 +92,7 @@ def settings(env: dict[str, str]) -> Settings:
                     llpr_train_frames=min(t.llpr_max_train_frames, labels), n_boot=e.n_boot,
                     max_frames_per_set=e.max_frames_per_set, cal_frames=int(env.get("UQC_CAL_FRAMES", "0") or 0),
                     snapshot_burn_in_cycles=t.snapshot_burn_in_cycles, snapshot_cycle_epochs=t.snapshot_cycle_epochs,
-                    scratch_epochs=t.scratch_epochs)
+                    scratch_epochs=t.scratch_epochs, committee_members=committee_members(env))
 
 
 @dataclass
@@ -180,8 +186,15 @@ def measure(records: list[dict]) -> dict:
             "overhead": dict(overhead), "setup": setup}
 
 
-TRAIN_JOBS = {"committee": 3, "committee-reinit": 3, "committee-forcefirst": 6, "committee-scratch": 3,
+# MACE training jobs per arm, for a committee of one member (force-first: two
+# jobs per member); scaled by the committee size in ``train_jobs``.
+TRAIN_JOBS = {"committee": 1, "committee-reinit": 1, "committee-forcefirst": 2, "committee-scratch": 1,
               "snapshots": 1, "mhc": 1, "frozen-probe": 1, "shallow-nll": 1}
+
+
+def train_jobs(arm: str, target: Settings) -> int:
+    jobs = TRAIN_JOBS.get(arm, 0)
+    return jobs * target.committee_members if arm.startswith("committee") else jobs
 
 
 def project(measured: dict, smoke: Settings, target: Settings, data: Data) -> dict[str, dict[str, float]]:
@@ -200,18 +213,19 @@ def project(measured: dict, smoke: Settings, target: Settings, data: Data) -> di
         arms = group.split(",")
         train = llpr = forces = 0.0
         evaluations = graph_builds = 0
+        members = target.committee_members
         for arm in arms:
             if arm in ("committee", "committee-reinit", "committee-forcefirst"):
-                train += 3 * target.epochs * target.labels * (rate.get("full") or 0.0)
+                train += members * target.epochs * target.labels * (rate.get("full") or 0.0)
                 if arm == "committee-forcefirst":  # each member's force-only phase 1
-                    train += 3 * target.probe_epochs * target.labels * (rate.get("probe") or 0.0)
-                evaluations, graph_builds = evaluations + 3, graph_builds + 1
+                    train += members * target.probe_epochs * target.labels * (rate.get("probe") or 0.0)
+                evaluations, graph_builds = evaluations + members, graph_builds + 1
             elif arm == "committee-scratch":
                 # Unmeasured: the full fine-tune's rate (same layers; the scratch
                 # model's two elements make it no slower), flagged in the report.
                 scratch_rate = rate.get("scratch") or rate.get("full") or 0.0
-                train += 3 * target.scratch_epochs * target.labels * scratch_rate
-                evaluations, graph_builds = evaluations + 3, graph_builds + 1
+                train += members * target.scratch_epochs * target.labels * scratch_rate
+                evaluations, graph_builds = evaluations + members, graph_builds + 1
             elif arm == "snapshots":
                 snapshot_epochs = snapshot_schedule(target.epochs, target.snapshot_count,
                                                     target.snapshot_burn_in_cycles,
@@ -234,7 +248,7 @@ def project(measured: dict, smoke: Settings, target: Settings, data: Data) -> di
                 evaluations, graph_builds = evaluations + 1, graph_builds + 1
         forces = eval_atoms * (evaluations * member_rate + graph_builds * graph_rate)
         measured_overhead = measured["overhead"].get(group, {})
-        jobs = sum(TRAIN_JOBS.get(arm, 0) for arm in arms)
+        jobs = sum(train_jobs(arm, target) for arm in arms)
         # MACE re-reads and re-evaluates the training set at the end of every job.
         train_extra = jobs * max(0, target.labels - smoke.labels) * data.train_atoms * (member_rate + graph_rate)
         bootstrap = (measured_overhead.get("bootstrap", 0.0) * target.n_boot / max(1, smoke.n_boot)

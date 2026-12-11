@@ -279,7 +279,7 @@ class CommitteeScratchArmTests(unittest.TestCase):
         self.assertEqual(uc.parse_arms("committee-scratch"), ("committee-scratch",))
         self.assertEqual(uc.ENSEMBLE_ARM_METHODS["committee-scratch"], "scratch_committee")
         self.assertIn("committee-scratch", uc.ALL_ARMS)
-        self.assertIn("committee-scratch", uc.COMMITTEE_ARMS)  # three seeds required, trained in main
+        self.assertIn("committee-scratch", uc.COMMITTEE_ARMS)  # at least three seeds, trained in main
 
 
 class ScratchEvaluationTests(unittest.TestCase):

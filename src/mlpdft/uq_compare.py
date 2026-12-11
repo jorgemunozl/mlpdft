@@ -42,6 +42,7 @@ import shutil
 import time
 import warnings
 from collections import defaultdict
+from collections.abc import Iterable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -317,7 +318,7 @@ def _load_force_first_readout(model, phase1_path: Path, work_dir: Path) -> dict:
 
 
 # --- committee-scratch: the foundation's architecture, no foundation weights ----
-# Exploratory reference (owner, 2026-12-07): three MACE models trained from
+# Exploratory reference (owner, 2026-12-07): MACE models, one per seed, trained from
 # random initialisation on the committee's bootstrap draws. Every architectural
 # hyperparameter comes from the foundation checkpoint; the element list, the
 # average neighbour count and the scale come from the member's own training
@@ -756,6 +757,9 @@ mace_run_train.get_params_options = _checked_get_params_options
 
 
 DEFAULT_SEEDS = (123, 124, 125)
+MAX_SEEDS = 8
+MIN_COMMITTEE_SEEDS = 3  # committee arms: one member per seed, at least three
+MULTIHEAD_SEEDS = 3  # multihead-bootstrap: one replay head per seed, the first three
 TARGET_HEADS = ("uq_head_123", "uq_head_124", "uq_head_125")
 MHC_HEAD_TEMPLATE = "mhc_head_{index}"
 SHALLOW_HEAD_TEMPLATE = "shallow_head_{index}"
@@ -905,8 +909,10 @@ def parse_args() -> argparse.Namespace:
         "--seeds",
         default=",".join(map(str, DEFAULT_SEEDS)),
         help=(
-            "1-3 unique seeds. The committee and multihead-bootstrap arms "
-            "require three; the MHC and probe use the first."
+            f"1-{MAX_SEEDS} unique seeds. The committee arms train one member "
+            f"per seed (at least {MIN_COMMITTEE_SEEDS}); multihead-bootstrap uses "
+            f"the first {MULTIHEAD_SEEDS}; the MHC, probe, snapshots and the "
+            "other single-run arms use the first."
         ),
     )
     parser.add_argument(
@@ -1195,9 +1201,29 @@ def parse_seeds(value: str) -> list[int]:
         raise argparse.ArgumentTypeError(
             "Seeds must be comma-separated integers"
         ) from exc
-    if not 1 <= len(seeds) <= 3 or len(set(seeds)) != len(seeds):
-        raise ValueError("Provide 1 to 3 unique seeds")
+    if not 1 <= len(seeds) <= MAX_SEEDS or len(set(seeds)) != len(seeds):
+        raise ValueError(f"Provide 1 to {MAX_SEEDS} unique seeds, got {value!r}")
     return seeds
+
+
+def check_seed_count(arms: Iterable[str], seeds: list[int], skip_multihead: bool = False) -> None:
+    """Refuse a seed set too small for the requested arms (SystemExit).
+
+    Each committee arm trains one member per seed and needs at least
+    ``MIN_COMMITTEE_SEEDS``; multihead-bootstrap uses the first
+    ``MULTIHEAD_SEEDS`` seeds and needs that many.
+    """
+    arms = set(arms)
+    if arms & set(COMMITTEE_ARMS) and len(seeds) < MIN_COMMITTEE_SEEDS:
+        raise SystemExit(
+            f"The committee arms need at least {MIN_COMMITTEE_SEEDS} --seeds "
+            f"(one member per seed), got {len(seeds)}"
+        )
+    if "multihead-bootstrap" in arms and not skip_multihead and len(seeds) < MULTIHEAD_SEEDS:
+        raise SystemExit(
+            f"The multihead-bootstrap arm needs at least {MULTIHEAD_SEEDS} --seeds "
+            f"(it uses the first {MULTIHEAD_SEEDS}), got {len(seeds)}"
+        )
 
 
 def _read_frames(path: Path, require_labels: bool = True) -> list[Atoms]:
@@ -1250,8 +1276,18 @@ def _make_bootstrap_files(
         group = str(atoms.info.get("config_type", "all"))
         by_group[group].append(atoms)
 
+    if names is None:
+        # The default names are the multihead-bootstrap replay heads: one per
+        # seed, at most three. Slicing them would silently drop seeds.
+        if len(seeds) > len(TARGET_HEADS):
+            raise ValueError(
+                f"{len(seeds)} seeds but only {len(TARGET_HEADS)} default head names; "
+                "pass one name per seed"
+            )
+        names = list(TARGET_HEADS[: len(seeds)])
+    if len(names) != len(seeds) or len(set(names)) != len(names):
+        raise ValueError("Bootstrap file names must be unique, one per seed")
     output_dir.mkdir(parents=True, exist_ok=True)
-    names = names or list(TARGET_HEADS[: len(seeds)])
     paths: dict[str, Path] = {}
     for head_index, seed in enumerate(seeds):
         rng = np.random.default_rng(seed)
@@ -2895,7 +2931,7 @@ def _train_committee(
     valid_file: Path,
     test_file: Path,
 ) -> tuple[list[tuple[str, Path, str | None]], list[dict[str, Any]]]:
-    """Three full fine-tunes, one per seed, each on its own block bootstrap.
+    """Full fine-tunes, one per seed (at least three), each on its own block bootstrap.
 
     ``committee-reinit`` differs from ``committee`` only in the readout: each
     member's is drawn from its seed instead of copied from the foundation. The
@@ -3115,14 +3151,7 @@ def main() -> None:
             "--warm-start-readout is force-only: pass --energy-weight 0. The "
             "foundation readout uses a different E0 reference from the QE data."
         )
-    if set(COMMITTEE_ARMS) & set(arms) and len(options.seeds) != 3:
-        raise SystemExit("The committee arms require exactly three --seeds")
-    if (
-        "multihead-bootstrap" in arms
-        and not options.skip_multihead
-        and len(options.seeds) < 3
-    ):
-        raise SystemExit("The multihead-bootstrap arm requires three --seeds")
+    check_seed_count(arms, options.seeds, options.skip_multihead)
     if options.mhc_heads < 2:
         raise SystemExit("--mhc-heads must be at least 2")
     if "shallow-nll" in arms and options.shallow_heads < 2:
@@ -3264,7 +3293,7 @@ def main() -> None:
         bootstrap_files = _make_bootstrap_files(
             train_frames,
             bootstrap_dir,
-            options.seeds[:3],
+            options.seeds[:MULTIHEAD_SEEDS],
             options.bootstrap_block_size,
         )
         multihead_name = "multihead_bootstrap"
