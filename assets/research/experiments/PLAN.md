@@ -24,9 +24,9 @@ All arms start from MACE-OMAT-medium.
 
 | Arm | Training | Uncertainty |
 |---|---|---|
-| `committee` | 3 independent full fine-tunes (different seeds; the runner's maximum) | spread of members |
+| `committee` | 5 independent full fine-tunes (different seeds; 3 before 2026-12-11, ADR-0009) | spread of members |
 | `committee-reinit` | the committee with each member's readout drawn from its seed; once, at 1,000 labels, because the baseline committee collapsed (ADR-0009, 2026-12-03) | spread of members |
-| `snapshots` | one full fine-tune with warm restarts, 3 snapshots | spread of snapshots |
+| `snapshots` | one full fine-tune with warm restarts, 4 snapshots (3 before 2026-12-11) | spread of snapshots |
 | `mhc` | frozen body, 4 random heads on disjoint quarters of the pool ([ADR-0001](../decisions/ADR-0001-four-head-disjoint.md)) | spread of heads |
 | `shallow-nll` | frozen body, 4 heads on all frames, trained jointly with a Gaussian NLL | spread of heads |
 | `frozen-probe` | frozen body, 1 head on all frames | none; accuracy control |
@@ -46,9 +46,10 @@ All arms start from MACE-OMAT-medium.
   - fixed budgets and the last epoch is the model, with no per-epoch
     validation (ADR-0004, revised 2026-11-24);
   - full fine-tunes: 51 epochs, lr 5e-4. These are the committee members and
-    the snapshot run. The snapshot run is 4 cycles of 17 epochs; the first is
-    a discarded burn-in, and the members come from epochs 33, 50 and 67
-    (ADR-0007, revised 2026-11-27);
+    the snapshot run. The snapshot run is 5 cycles of 17 epochs; the first is
+    a discarded burn-in, and the members come from epochs 33, 50, 67 and 84
+    (ADR-0007, revised 2026-11-27; a fourth kept cycle of the same length
+    added 2026-12-11, ADR-0009);
   - frozen-body arms: force-only, lr 1e-3, batch 16, 60 epochs at 1,000
     labels. MACE trains every MHC head on every batch, so each MHC head gets
     about 3,750 optimiser updates, and so do the probe and each shallow head
@@ -68,8 +69,9 @@ All arms start from MACE-OMAT-medium.
   - every model passes the convergence check of ADR-0009 rule 1, which the
     runner applies after each arm group (`convergence.json`). An arm that
     fails its screen gets one control run with twice the epochs.
-- **Seeds:** three seed sets, 123/124/125, 223/224/225 and 323/324/325. The
-  committee uses all three seeds of its set; every other arm uses the first.
+- **Seeds:** three seed sets, 123-127, 223-227 and 323-327 (three seeds each
+  before 2026-12-11; the first three keep their bootstrap draws). The
+  committee uses all five seeds of its set; every other arm uses the first.
   The MHC head split and the LLPR frame subset follow the first seed, so each
   set redraws them (ADR-0007, revised 2026-12-02).
 
@@ -86,8 +88,9 @@ baseline.
 | 1,000 (baseline) | 51 (17) | 60 | 90 (60 + 30) |
 | 1,536 | 33 (11) | 39 | 59 (39 + 20) |
 
-Each rung runs once per seed set: `SEEDS=123,124,125`, `223,224,225` and
-`323,324,325`. The 11 nodes after the baseline have their settings in
+Each rung runs once per seed set: `SEEDS=123,124,125,126,127`,
+`223,...,227` and `323,...,327`, with `--snapshot-count 4` and
+`--snapshot-cycle-epochs` set to the cycle in the table. The 11 nodes after the baseline have their settings in
 `configs/shift_ladder/nodes/L<labels>-s<set>.env` and run on the owner's
 cluster (ADR-0007, 2026-12-03). At batch 16, with MACE dropping the last partial batch, every
 budget gives 3,060–3,170 optimiser steps per full fine-tune (no replay data),
@@ -104,13 +107,18 @@ shallow-nll results (pre-flight audit, 2026-12-10):
 
 | Arm | Folder in the results repository | Code |
 |---|---|---|
-| zero-shot, committee, snapshots, mhc | `baseline-1000-s1` | d4cad27 |
+| zero-shot, mhc | `baseline-1000-s1` | d4cad27 |
 | frozen-probe, llpr | `followup-1000-s1` | 14085fa |
 | shallow-nll | `shallow-mace-1000-s1` | 84d7ed9 |
+| committee (5 members), snapshots (4) | `L1000-s1` (cluster) | tag `cluster-run-2` |
 
-The 11 cluster nodes run the tagged commit `cluster-run-1`, three first (one
-per new rung, seed set 1) and the other eight after their convergence screens
-are read (`assets/runs/run_shift_ladder_slurm.md`).
+The 3-member committee and 3-snapshot run in `baseline-1000-s1` are
+superseded by node `L1000-s1` (ADR-0009, 2026-12-11).
+
+The cluster runs the tagged commit `cluster-run-2` (it replaces
+`cluster-run-1`): wave 1 is the three new rungs of seed set 1 and `L1000-s1`,
+wave 2 the other eight nodes after the wave-1 convergence screens are read
+(`assets/runs/run_shift_ladder_slurm.md`).
 
 ## Evaluation
 
@@ -130,8 +138,11 @@ are read (`assets/runs/run_shift_ladder_slurm.md`).
 | Secondary (ADR-0009 rule 12) | energy bias, raw and centred energy RMSE, energy ranking; risk–coverage of force RMSE |
 | Cost | GPU-hours per arm, rung and seed set |
 
-Ensembles differ in size (3 members, 3 snapshots, 4 heads), which the
-results report next to every comparison.
+Every ensemble enters the primary comparisons with 4 members: snapshots,
+MHC and shallow-nll as trained, the committee as `committee@k4`, the mean
+over its five 4-of-5 subsets (ADR-0009, 2026-12-11). The full 5-member
+committee and the 3- and 2-member curves of every ensemble are reported
+beside them.
 
 Intervals come from a block bootstrap:
 - in distribution: replicas are the blocks;

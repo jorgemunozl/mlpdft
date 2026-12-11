@@ -4,7 +4,8 @@ These are graphics processing unit (GPU) jobs for the SLURM job scheduler, one
 GPU per job:
 - 1 setup check (a minute or two, no training);
 - 1 smoke check (about 20 min), plus a 2-minute restart check;
-- 11 ladder nodes, about 11.5 h each on an A40, in two waves: 3 first, then 8.
+- 12 ladder jobs on an A40, in two waves: 4 first (three of about 13.5 h and
+  one of about 5.5 h), then 8 of about 13.5 h.
 
 The two checks at 1,000 labels (`shallow-mace-1000-s1`, `forcefirst-1000-s1`)
 already ran on rented GPUs on 2026-12-05 and passed. Do not submit them here.
@@ -33,12 +34,17 @@ the Python environment is about 6 GB, and each node's results are small.
 cd <your scratch folder>
 git clone https://github.com/jorgemunozl/mlpdft.git mlpdft-gpu
 cd mlpdft-gpu
-git checkout cluster-run-1
+git checkout cluster-run-2
 ```
 
-`cluster-run-1` is a fixed tag, so every job runs the same code. Do not
+`cluster-run-2` is a fixed tag, so every job runs the same code. Do not
 `git pull` while jobs are queued or running. Run every command below from this
 folder.
+
+If you already checked out `cluster-run-1`, switch with
+`git fetch --tags && git checkout cluster-run-2` and run step 3 again. It
+replaces `cluster-run-1` (the committee now has five members). If any job
+already ran on `cluster-run-1`, tell me before going on.
 
 ## 2. Token, uv and the GPU type (once)
 
@@ -101,11 +107,13 @@ or requeued job resumes instead of starting over. The new log must say
 `failed: none` within a few minutes. If either check does not pass, send me
 the log before going on.
 
-## 6. Wave 1: three nodes (about 12 h)
+## 6. Wave 1: four jobs (about 14 h)
 
 One node at each label count that has not been run yet. They show whether the
 training budgets converge at 250, 500 and 1,536 labels before the other eight
-nodes are spent on them.
+nodes are spent on them. The fourth job, `L1000-s1`, is shorter (about 5.5 h):
+it retrains only the committee (now five members) and the snapshot run at
+1,000 labels; the other arms of that node already exist.
 
 ```bash
 sub() {  # sub <run id>
@@ -113,7 +121,7 @@ sub() {  # sub <run id>
     --export=ALL,NODE_ENV=configs/shift_ladder/nodes/$1.env,RUN_ID=$1 \
     scripts/slurm_shift_ladder.sbatch
 }
-for n in L250-s1 L500-s1 L1536-s1; do sub "$n"; done
+for n in L250-s1 L500-s1 L1536-s1 L1000-s1; do sub "$n"; done
 ```
 
 When each job ends, upload it (step 8) and tell me. I read the results and the
@@ -127,7 +135,7 @@ for n in L250-s2 L250-s3 L500-s2 L500-s3 L1000-s2 L1000-s3 L1536-s2 L1536-s3; do
 ```
 
 The jobs are independent; submit them all at once. Expected time on an A40:
-about 11.5 h for each node. A job stops starting new steps 30 min before its
+about 13.5 h for each node. A job stops starting new steps 30 min before its
 time limit, and every step finished by then is already saved under
 `run_outputs/<run id>/train`.
 

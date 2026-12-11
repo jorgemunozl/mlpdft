@@ -9,7 +9,48 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
-> **Revised 2026-12-10 (matched ensemble size in the primary family).** The
+> **Revised 2026-12-11 (four members in every ensemble of the primary
+> family).** The owner judged three members too few (2026-12-11). This
+> replaces the 3-head choice of the 2026-12-10 note below, before any primary
+> result, for the same reason as then (the ID test replicas are not in the
+> dataset yet).
+> - Training: the committee has 5 members, one per seed (seed sets
+>   123-127, 223-227, 323-327; the first three members keep their seeds and
+>   bootstrap draws). The snapshot run keeps 4 snapshots: 5 cycles of the
+>   same length as before (68, 34, 17 and 11 epochs at 250, 500, 1,000 and
+>   1,536 labels), the first discarded. The MHC and shallow-NLL keep their
+>   4 heads. Nothing else in any recipe changes.
+> - Primary family: still the 8 comparisons, now at 4 members. Snapshots
+>   (4), MHC (4 heads) and shallow-NLL (4 heads) enter as trained; the
+>   reference for them and for LLPR is `committee@k4`, the mean over the five
+>   4-of-5 member subsets, each with its own α and conformal q. Matching at
+>   4, the size the MHC and shallow ensemble were trained at, removes the
+>   caveat of the note below (a 3-head subset of a jointly trained ensemble).
+> - Exploratory, never verdicts: the full 5-member committee, the size
+>   curves `<arm>@k3` and `<arm>@k2` of every ensemble, and `shallow-warmup`.
+>   The fifth member shows whether the committee still gains from size at 4.
+> - Why the size curve matters: in NequIP ensembles of liquid silicon the
+>   ensemble spread kept rising up to about 30 members, the 4-member value
+>   within a factor 2-2.5 of the plateau (Lu et al., arXiv:2309.00195). The
+>   fitted α absorbs a constant factor, not the noise in the ranking.
+> - Expectation written before any 5-member number exists: at the 1,000-label
+>   pipeline check the fine-tuned members' force errors correlate at
+>   0.99-1.00, so `committee@k4` and the full committee should differ from the
+>   3-member committee mainly in the size of σ (absorbed by α), with ρ and the
+>   miscalibration area after α moving little.
+> - Cost: two members and one snapshot cycle per node, about 2 h on an A40
+>   (about 13.5 h per node, inside the 24 h job), plus the 1,000-label seed-set-1
+>   node's committee and snapshot run retrained at the new size (node
+>   `L1000-s1`, about 5.5 h; they replace those in `baseline-1000-s1`). About
+>   155 A40-hours in all instead of 127.
+> - Implementation: `uq_compare` takes up to 8 seeds, `uq_evaluate` scores
+>   subsets of 2, 3 and 4, the node files carry the new seeds and snapshot
+>   count; the cluster runs the tag `cluster-run-2`, which replaces
+>   `cluster-run-1`. Before the primary analysis, `uq_inference` must accept
+>   the `@k4` variants.
+
+> **Revised 2026-12-10 (matched ensemble size in the primary family; its
+> 3-head choice is replaced by the 2026-12-11 note above).** The
 > primary family keeps its 8 comparisons (snapshots, MHC, shallow-NLL and
 > LLPR against the committee, on ρ and the miscalibration area after α).
 > What changes is the size of two of the ensembles: the MHC and shallow-NLL
