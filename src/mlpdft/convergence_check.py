@@ -44,9 +44,22 @@ cycle. The rules, fixed before any design-C result:
 
 ``screen_passed`` false therefore means "run the control", not "invalid".
 
+The rule-3 verdict (``--control``) compares the control's member with the
+original's first member on the in-distribution reference set that
+``mlpdft.uq_evaluate`` names in ``metrics.json`` (``id_reference_set``, the set
+rule 2 uses: the replica test set, or ``test_timeblock`` until the replicas
+exist), reading each from ``diversity.member_rmse[0]``. A committee's control is
+trained with ``uq_compare --first-member-only``, so its one member is the
+original's first (the same seed, bootstrap draw and name); the two runs must
+name the same reference set and, where their ``arms_manifest.json`` is found,
+the same member. The control fails when its RMSE is more than 5 % below the
+original's: relative change (control - original) / original < -0.05.
+
 Usage
 -----
     python -m mlpdft.convergence_check --run-dir <uq_compare run or its parent> [--json out.json]
+    python -m mlpdft.convergence_check --control <control run dir or metrics.json> \\
+        --original <original run dir or metrics.json> --arm <arm> [--json out.json]
 """
 
 from __future__ import annotations
@@ -150,12 +163,94 @@ def check_run(run_root: Path) -> dict:
         models[name] = result
     out: dict = {"run": str(run_root), "models": models,
                  "screen_passed": all(m["screen_passed"] for m in models.values())}
+    if manifest.get("first_member_only"):  # this run is a rule-3 control: its verdict is --control's
+        out["rule3_control"] = True
     metrics_path = run_root / "evaluation" / "metrics.json"
     if metrics_path.exists():
         trend = snapshot_member_trend(json.loads(metrics_path.read_text(encoding="utf-8")))
         if trend is not None:
             out["snapshot_members"] = trend
     return out
+
+
+def _load_metrics(path: Path) -> tuple[dict, Path | None]:
+    """``metrics.json`` of a run (its directory, or the file itself) and the run directory if known.
+
+    A directory is read at ``evaluation/metrics.json``, else ``metrics_all.json``
+    (the runner's merged file in the ``train`` folder).
+    """
+    path = Path(path)
+    if path.is_dir():
+        for candidate in (path / "evaluation" / "metrics.json", path / "metrics_all.json"):
+            if candidate.is_file():
+                return _load_metrics(candidate)
+        raise SystemExit(f"no evaluation/metrics.json or metrics_all.json in {path}")
+    if not path.is_file():
+        raise SystemExit(f"no such file: {path}")
+    run_dir = path.parent.parent if path.parent.name == "evaluation" else None
+    return json.loads(path.read_text(encoding="utf-8")), run_dir
+
+
+def _first_member_name(run_dir: Path | None, arm: str) -> str | None:
+    """Name of the arm's first member in ``arms_manifest.json`` of ``run_dir``, if there is one."""
+    if run_dir is None or not (run_dir / "arms_manifest.json").is_file():
+        return None
+    arms = json.loads((run_dir / "arms_manifest.json").read_text(encoding="utf-8")).get("arms", {})
+    members = arms.get(arm, {}).get("members") or []
+    return members[0].get("name") if members else None
+
+
+def first_member_rmse(metrics: dict, arm: str) -> tuple[float, str]:
+    """Force RMSE of the arm's first member on the in-distribution reference set, and that set's name."""
+    reference = metrics.get("id_reference_set")
+    if reference is None:
+        raise SystemExit("metrics.json names no in-distribution reference set (id_reference_set)")
+    if arm not in metrics.get("arms", {}):
+        raise SystemExit(f"arm {arm} is not in metrics.json (arms: {', '.join(metrics.get('arms', {})) or 'none'})")
+    row = metrics["arms"][arm].get("sets", {}).get(reference, {})
+    member_rmse = row.get("diversity", {}).get("member_rmse")
+    if not member_rmse:
+        raise SystemExit(f"arm {arm} has no diversity.member_rmse on {reference}")
+    return float(member_rmse[0]), reference
+
+
+def control_verdict(control: dict, original: dict, arm: str, *, control_member: str | None = None,
+                    original_member: str | None = None) -> dict:
+    """Rule 3: the control fails if its member's held-out force RMSE is more than 5 % below the original's."""
+    control_rmse, control_set = first_member_rmse(control, arm)
+    original_rmse, original_set = first_member_rmse(original, arm)
+    if control_set != original_set:
+        raise SystemExit(f"the runs use different reference sets: control {control_set}, original {original_set}")
+    if control_member and original_member and control_member != original_member:
+        raise SystemExit(f"different members: control {control_member}, original's first {original_member}")
+    change = (control_rmse - original_rmse) / original_rmse
+    passed = change >= -CONTROL_GAIN_MAX
+    record = control.get("arms", {}).get(arm, {}).get("control") or {}
+    return {
+        "rule": 3,
+        "arm": arm,
+        "set": control_set,
+        "member": control_member or original_member or record.get("member"),
+        "member_checked": bool(control_member and original_member),
+        "control_epochs": record.get("epochs"),
+        "control_rmse": control_rmse,
+        "original_rmse": original_rmse,
+        "relative_change": change,
+        "limit": -CONTROL_GAIN_MAX,
+        "passed": passed,
+        "verdict": "control passed" if passed else "control failed: the doubled budget replaces the original",
+    }
+
+
+def check_control(control: Path, original: Path, arm: str) -> dict:
+    """Rule-3 verdict from the control's and the original's run directories (or metrics files)."""
+    control_metrics, control_dir = _load_metrics(control)
+    original_metrics, original_dir = _load_metrics(original)
+    result = control_verdict(control_metrics, original_metrics, arm,
+                             control_member=_first_member_name(control_dir, arm),
+                             original_member=_first_member_name(original_dir, arm))
+    result.update({"control": str(control), "original": str(original)})
+    return result
 
 
 def check(run_dir: Path) -> list[dict]:
@@ -169,16 +264,39 @@ def check(run_dir: Path) -> list[dict]:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--run-dir", required=True, type=Path)
+    ap.add_argument("--run-dir", type=Path, help="rules 1 and 2: a uq_compare run or its parent")
+    ap.add_argument("--control", type=Path,
+                    help="rule 3: the control's run directory (or its metrics.json); needs --original and --arm")
+    ap.add_argument("--original", type=Path, help="rule 3: the original run's directory or metrics.json")
+    ap.add_argument("--arm", help="rule 3: the arm controlled, e.g. committee-scratch")
     ap.add_argument("--json", type=Path, help="write the results here")
     args = ap.parse_args()
+    if args.control is not None or args.original is not None:
+        if args.run_dir is not None or args.control is None or args.original is None or not args.arm:
+            ap.error("rule 3 takes --control, --original and --arm (and no --run-dir)")
+        verdict = check_control(args.control, args.original, args.arm)
+        member = verdict["member"] or "first member"
+        epochs = f", {verdict['control_epochs']} epochs" if verdict["control_epochs"] else ""
+        print(f"rule 3, {verdict['arm']} ({member}) on {verdict['set']}:")
+        print(f"  original force RMSE {1000 * verdict['original_rmse']:.3f} meV/A")
+        print(f"  control  force RMSE {1000 * verdict['control_rmse']:.3f} meV/A{epochs}")
+        print(f"  relative change {100 * verdict['relative_change']:+.1f} % (limit {100 * verdict['limit']:.0f} %)"
+              + ("" if verdict["member_checked"] else "; member names not checked (no arms_manifest.json)"))
+        print(f"  {verdict['verdict']}")
+        if args.json:
+            args.json.write_text(json.dumps(verdict, indent=2), encoding="utf-8")
+        return
+    if args.run_dir is None:
+        ap.error("pass --run-dir (rules 1 and 2) or --control, --original and --arm (rule 3)")
     results = check(args.run_dir)
     for result in results:
         print(f"{result['run']}:")
         for name, m in result["models"].items():
             fall = "n/a" if m["fall"] is None else (f"{100 * m['fall']:+.1f} %" if m["limit"] == LOSS_FALL_MAX
                                                    else f"{m['fall']:+.3f} nats")
-            verdict = "pass" if m["screen_passed"] else "run the control (rule 3)"
+            verdict = "pass" if m["screen_passed"] else (
+                "still falling; this run is the rule-3 control (verdict: --control)"
+                if result.get("rule3_control") else "run the control (rule 3)")
             print(f"  {name:32s} {m['epochs']:4d} epochs  third-to-last-quarter fall {fall:>12s}  {verdict}")
             if "warmup" in m:
                 w = m["warmup"]

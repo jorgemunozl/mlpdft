@@ -45,7 +45,14 @@ and set it saves per-atom errors and uncertainties, then computes
   loss), when its run record names one that exists, is evaluated as the extra
   ensemble ``shallow-warmup`` (``variant_of`` ``shallow-nll``), with its own
   subsets; otherwise it is skipped with the reason printed and recorded under
-  ``variants_skipped`` (off with ``--no-shallow-warmup``).
+  ``variants_skipped`` (off with ``--no-shallow-warmup``);
+* a committee arm trained with ``uq_compare --first-member-only`` (the rule-3
+  control of ``mlpdft.convergence_check``; its manifest entry has
+  ``first_member_only``) holds one member. It is scored as any single model,
+  accuracy only (``alpha``, ``conformal_q`` null, no uncertainty metrics), and
+  its member's force RMSE is reported where a committee's are,
+  ``diversity.member_rmse``, with ``member_err`` saved; the arm's ``control``
+  record is copied into its report.
 
 Models are evaluated in batches of frames on the GPU; the bootstrap of the
 different sets runs in parallel CPU processes.
@@ -252,6 +259,19 @@ def subset_sizes(n_members: int) -> list[int]:
 
 def variant_name(arm: str, k: int) -> str:
     return f"{arm}@k{k}"
+
+
+def is_first_member_control(arm: dict) -> bool:
+    """A committee arm trained with ``--first-member-only``: one member, scored for accuracy."""
+    return bool(arm.get("first_member_only")) and len(arm.get("members", [])) == 1
+
+
+def single_member_diversity(member_err: np.ndarray) -> dict:
+    """The part of ``uq_metrics.ensemble_diversity`` one member has: its force RMSE."""
+    e = np.asarray(member_err, dtype=float).reshape(len(member_err), -1)
+    if e.shape[0] != 1:
+        raise ValueError("single_member_diversity takes exactly one member")
+    return {"members": 1, "member_rmse": [float(np.sqrt(np.mean(e ** 2)))]}
 
 
 def _shallow_record(base: Path) -> dict | None:
@@ -498,6 +518,7 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
     if progress:
         orx_report({"phase": "evaluate", "step": 0, "of": total, "unit": "arm x set"})
     for arm_name, arm in arms.items():
+        control = is_first_member_control(arm)
         preds = {}
         diversity = {}
         energies = {}
@@ -525,10 +546,14 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
                       "sigma": np.full_like(mean, np.nan) if sigma is None else sigma,
                       "scf_step": np.array([a.info.get("scf_step", -1) for a in fr]),
                       "run": np.array([a.info.get("run", "") for a in fr])}
-            if members is not None:
+            if members is not None and len(members) > 1:
                 member_err = members - ref[None]
                 arrays["member_err"] = member_err.astype(np.float32)
                 diversity[name] = uq_metrics.ensemble_diversity(member_err)
+            elif control:  # the rule-3 control: the committee's first member alone
+                member_err = (mean - ref)[None] if members is None else members - ref[None]
+                arrays["member_err"] = member_err.astype(np.float32)
+                diversity[name] = single_member_diversity(member_err)
             ref_energy = np.array([float(a.info.get(ENERGY_KEY, np.nan)) for a in fr])
             n_atoms = np.array([len(a) for a in fr], dtype=float)
             if subsets and members is not None and subset_sizes(len(members)):
@@ -562,10 +587,15 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
         arm_report = {"alpha": alpha, "conformal_q": q, "sets": {}}
         if "variant_of" in arm:  # the shallow warm-up; full arms get no new keys
             arm_report = {"variant_of": arm["variant_of"], "variant": arm.get("variant", {}), **arm_report}
+        if control:
+            arm_report = {"first_member_only": True, "control": arm.get("control"), **arm_report}
         for name, (err, sigma, frame) in preds.items():
             if sigma is None:
                 row = {"force_rmse": float(np.sqrt(np.mean(err ** 2))), "force_mae": float(np.mean(np.abs(err))),
                        "note": "single model: accuracy only"}
+                if name in diversity:  # the rule-3 control's member, where a committee's members are
+                    row["note"] = "first committee member only (rule-3 control): accuracy only"
+                    row["diversity"] = diversity[name]
             else:
                 row = summaries[name]
                 row["risk_coverage"] = uq_metrics.risk_coverage(err, sigma, frame)
@@ -620,9 +650,11 @@ def print_summary(report: dict) -> None:
                 line += f"  rho_frame {p['spearman_frame']:.2f}  miscal {p.get('miscal_area_cal', p['miscal_area_raw']):.3f}"
             if "shift_auroc_vs_id" in row:
                 line += f"  AUROC {row['shift_auroc_vs_id']:.2f}"
-            if "diversity" in row:
+            if "diversity" in row and "error_correlation" in row["diversity"]:
                 d = row["diversity"]
                 line += f"  err-corr {d['error_correlation']:.2f}  mean/best {d['mean_gain']:.2f}"
+            elif "diversity" in row:
+                line += "  [first member only: rule-3 control]"
             if "n_subsets" in row:
                 line += f"  [mean of {row['n_subsets']} subsets of {ar['variant_of']}]"
             if "energy" in row:

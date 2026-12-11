@@ -16,6 +16,12 @@ initialisation is what makes the committee collapse (ADR-0007, 2026-11-29).
 foundation's architecture from random weights, one model per seed on the
 committee's bootstrap draws, with ``--scratch-lr`` for ``--scratch-epochs``.
 
+``--first-member-only`` trains, for each committee arm given, only the member
+of the one seed passed: the control of ADR-0009 rule 3 (see
+``mlpdft.convergence_check``), run with twice the epochs of the arm that failed
+the loss screen. That member has the bootstrap draw, name and recipe it has in
+the full committee; the manifests record it as the control.
+
 Two single-model baselines share the frozen body: ``shallow-nll`` (K readout
 heads trained jointly on the full training set with a Gaussian NLL on forces,
 see ``mlpdft.shallow_ensemble``) and ``llpr`` (last-layer prediction rigidity
@@ -927,6 +933,17 @@ def parse_args() -> argparse.Namespace:
         default=300,
         help="Epoch budget of each committee-scratch member (default: 300)",
     )
+    parser.add_argument(
+        "--first-member-only",
+        action="store_true",
+        help=(
+            "ADR-0009 rule 3 control: train only the first member of each committee "
+            "arm given (committee arms only), with the bootstrap draw, name and recipe "
+            "it has in the full committee. Pass exactly one --seeds value, the first "
+            "seed of the committee's seed set (more are refused), and the doubled "
+            "--epochs or --scratch-epochs"
+        ),
+    )
     parser.add_argument("--snapshot-count", type=int, default=3)
     parser.add_argument(
         "--snapshot-burn-in-cycles",
@@ -1206,14 +1223,31 @@ def parse_seeds(value: str) -> list[int]:
     return seeds
 
 
-def check_seed_count(arms: Iterable[str], seeds: list[int], skip_multihead: bool = False) -> None:
+def check_seed_count(arms: Iterable[str], seeds: list[int], skip_multihead: bool = False,
+                     first_member_only: bool = False) -> None:
     """Refuse a seed set too small for the requested arms (SystemExit).
 
     Each committee arm trains one member per seed and needs at least
     ``MIN_COMMITTEE_SEEDS``; multihead-bootstrap uses the first
-    ``MULTIHEAD_SEEDS`` seeds and needs that many.
+    ``MULTIHEAD_SEEDS`` seeds and needs that many. With ``first_member_only``
+    (the rule-3 control) every arm must be a committee arm and exactly one
+    seed is given: the first of the committee's seed set. Extra seeds are
+    refused rather than ignored, so the manifests name the one member trained.
     """
     arms = set(arms)
+    if first_member_only:
+        others = sorted(arms - set(COMMITTEE_ARMS))
+        if others or not arms:
+            raise SystemExit(
+                "--first-member-only trains the first member of a committee arm "
+                f"(ADR-0009 rule 3); not committee arms: {', '.join(others) or 'none given'}"
+            )
+        if len(seeds) != 1:
+            raise SystemExit(
+                "--first-member-only takes exactly one --seeds value, the first seed of "
+                f"the committee's seed set; got {len(seeds)} ({','.join(map(str, seeds))})"
+            )
+        return
     if arms & set(COMMITTEE_ARMS) and len(seeds) < MIN_COMMITTEE_SEEDS:
         raise SystemExit(
             f"The committee arms need at least {MIN_COMMITTEE_SEEDS} --seeds "
@@ -2906,6 +2940,25 @@ COMMITTEE_ARMS = {
 }
 FORCE_FIRST_ARM = "committee-forcefirst"
 SCRATCH_ARM = "committee-scratch"
+RULE3_CONTROL = (
+    "ADR-0009 rule 3 control: the committee's first member alone, retrained with "
+    "twice the epochs of the arm that failed the loss screen"
+)
+
+
+def _control_record(options: argparse.Namespace, arm: str, name: str, seed: int) -> dict[str, Any]:
+    """What the manifests record about a ``--first-member-only`` member (rule 3)."""
+    record: dict[str, Any] = {
+        "rule": 3,
+        "description": RULE3_CONTROL,
+        "first_member_only": True,
+        "member": name,
+        "seed": seed,
+        "epochs": options.scratch_epochs if arm == SCRATCH_ARM else options.epochs,
+    }
+    if arm == SCRATCH_ARM:
+        record["lr"] = options.scratch_lr
+    return record
 
 
 def _ensure_foundation_model(options: argparse.Namespace, train_file: Path, valid_file: Path) -> Path:
@@ -2938,8 +2991,16 @@ def _train_committee(
     bootstrap draws depend only on the seeds, so every committee arm resamples
     alike. ``committee-scratch`` trains the foundation's architecture from the
     member seed's random weights, with ``--scratch-lr`` for ``--scratch-epochs``.
+
+    Each member's draw is ``np.random.default_rng(seed)`` over the training
+    frames alone (``_make_bootstrap_files``), and its name and recipe depend
+    only on the seed, so with ``--first-member-only`` and the first seed of a
+    seed set the one member trained is that committee's first member; its
+    record then carries ``control`` (rule 3).
     """
     template, reinit = COMMITTEE_ARMS[arm]
+    if getattr(options, "first_member_only", False) and len(options.seeds) != 1:
+        raise ValueError("--first-member-only trains one member: pass exactly one seed")
     scratch = arm == SCRATCH_ARM
     architecture: dict[str, Any] | None = None
     reference: Path | None = None
@@ -3055,6 +3116,8 @@ def _train_committee(
             record["phase1_readout_sha256"] = json.loads(
                 (run_dir / "force_first_readout.json").read_text(encoding="utf-8")
             )["readout_sha256"]
+        if getattr(options, "first_member_only", False):
+            record["control"] = _control_record(options, arm, name, seed)
         records.append(record)
     if reinit:
         fingerprints = [record["initial_readout_sha256"] for record in records]
@@ -3076,11 +3139,15 @@ def _write_arms_manifest(
     methods: dict[str, list[tuple[str, Path, str | None]]],
     llpr_entry: dict[str, Any] | None,
     foundation_model: Path | None = None,
+    controls: dict[str, dict[str, Any]] | None = None,
 ) -> Path:
     """Describe every trained arm so a separate evaluator can reload it.
 
     Paths are relative to ``run_root``.  ``head: null`` means the model's only
-    head (pass no ``head=`` to ``MACECalculator``).
+    head (pass no ``head=`` to ``MACECalculator``). ``controls`` maps a
+    committee arm trained with ``--first-member-only`` to its rule-3 record;
+    such an arm gets ``first_member_only: true`` and ``control``, which
+    ``mlpdft.uq_evaluate`` reads to score its one member.
     """
     arms: dict[str, Any] = {}
     for arm, method in ENSEMBLE_ARM_METHODS.items():
@@ -3095,6 +3162,8 @@ def _write_arms_manifest(
                 for name, path, head in methods[method]
             ],
         }
+        if controls and arm in controls:
+            arms[arm].update({"first_member_only": True, "control": controls[arm]})
     if llpr_entry is not None:
         arms["llpr"] = {
             "kind": "llpr",
@@ -3151,7 +3220,14 @@ def main() -> None:
             "--warm-start-readout is force-only: pass --energy-weight 0. The "
             "foundation readout uses a different E0 reference from the QE data."
         )
-    check_seed_count(arms, options.seeds, options.skip_multihead)
+    check_seed_count(arms, options.seeds, options.skip_multihead, options.first_member_only)
+    if options.first_member_only:
+        print(
+            f"[uq_compare] rule-3 control (--first-member-only): first member only, seed "
+            f"{options.seeds[0]}; "
+            + ", ".join(f"{arm} {options.scratch_epochs if arm == SCRATCH_ARM else options.epochs} epochs"
+                        for arm in arms)
+        )
     if options.mhc_heads < 2:
         raise SystemExit("--mhc-heads must be at least 2")
     if "shallow-nll" in arms and options.shallow_heads < 2:
@@ -3473,11 +3549,13 @@ def main() -> None:
     # Downloads the foundation model if needed: a group without training
     # (zero-shot) never builds a trainer config, and the evaluator loads it from here.
     _ensure_foundation_model(options, train_file, valid_file)
+    controls = {record["arm"]: record["control"] for record in run_records if "control" in record}
     _write_arms_manifest(
         run_root,
         methods,
         llpr_entry,
         foundation_model=MODEL_REGISTRY[options.model_key].path,
+        controls=controls,
     )
 
     if not options.skip_evaluation:
@@ -3562,6 +3640,8 @@ def main() -> None:
         "epochs": options.epochs,
         "scratch_epochs": options.scratch_epochs,
         "scratch_lr": options.scratch_lr,
+        "first_member_only": options.first_member_only,
+        "rule3_controls": controls or None,
         "mhc_epochs": mhc_epochs,
         "probe_epochs": probe_epochs,
         "mhc_heads": options.mhc_heads,
