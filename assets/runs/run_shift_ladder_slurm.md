@@ -3,7 +3,7 @@
 These are graphics processing unit (GPU) jobs for the SLURM job scheduler, one
 GPU per job:
 - 1 setup check (a minute or two, no training);
-- 1 smoke check (about 20 min), plus a 2-minute restart check;
+- 1 smoke check (about 30 min), plus a 2-minute restart check;
 - 12 ladder jobs on an A40, in two waves: 4 first (three of about 13.5 h and
   one of about 5.5 h), then 8 of about 13.5 h.
 
@@ -87,7 +87,7 @@ sbatch --account=<account> --partition=<gpu partition> --gres=gpu:$GPU:1 --time=
 The log `slurm-shift-ladder-<jobid>.out` must end with `setup only: OK`, and
 its `GPU:` line must name the A40 (or A100).
 
-## 5. Smoke check (about 20 min), then a restart check (2 min)
+## 5. Smoke check (about 30 min), then a restart check (2 min)
 
 ```bash
 smoke() {
@@ -98,12 +98,12 @@ smoke() {
 smoke
 ```
 
-The log must end with `completed: shallow-nll committee-forcefirst` and
+The log must end with `completed: shallow-nll committee-forcefirst snapshots` and
 `failed: none` (the line `offline: upload … skipped` is expected).
 
 Then submit `smoke` once more with the same run id. This checks that a stopped
 or requeued job resumes instead of starting over. The new log must say
-`finished on an earlier attempt, kept` for both groups and end with
+`finished on an earlier attempt, kept` for all three groups and end with
 `failed: none` within a few minutes. If either check does not pass, send me
 the log before going on.
 
