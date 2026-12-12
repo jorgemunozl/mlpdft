@@ -9,6 +9,27 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Recorded 2026-12-11 (rule-3 control of `committee-scratch`: failed).**
+> The owner asked for the control (2026-12-11), as the 2026-12-07 note
+> requires.
+> - Run `cb0b600c` (HF `li-f-uq-shift-ladder-runs/cb0b600c-…`, revision
+>   ebae80a): seed 123 only (`--first-member-only`), 600 epochs, lr 0.01,
+>   the same initial weights as the original member (fingerprint
+>   77a774084aca), the same lockfile and dataset revision 0372b78854.
+> - Verdict on the ID reference (`test_timeblock`, as the replicas are not
+>   labelled yet): force RMSE 3.770 against 4.867 meV/Å, -22.5 % (limit
+>   -5 %). The control fails: 600 epochs replace 300 for `committee-scratch`
+>   at 1,000 labels, seed set 1, so all three members are trained for 600.
+>   The 300-epoch committee (run `1948e906`) is superseded and is not
+>   reported as the reference's result.
+> - The longer budget also lowers the error on every shift set: -11.7 %
+>   (state), -14.6 % (F-doped Li), -37.5 % (Li metal), -42.0 % (film).
+> - The control fails rule 1 too: its loss falls 28.8 % from the third to the
+>   last quarter (24.0 % at 300 epochs). Rule 3 allows one control per rung,
+>   so the budget stays at 600 and the screen failure is reported.
+> - The paper reports the control (mlpdft-paper e685fe2: Methods, results
+>   section on rungs and diversity, SI table `tab:scratch-control`).
+
 > **Revised 2026-12-11 (four members in every ensemble of the primary
 > family).** The owner judged three members too few (2026-12-11). This
 > replaces the 3-head choice of the 2026-12-10 note below, before any primary
