@@ -1,80 +1,82 @@
 # Run the QE campaign
 
-7 SLURM jobs with the same settings as the earlier LiF runs (QE 7.4, 40 Ry).
-They take about 1 day if they run in parallel. A second batch of 5 jobs will
-follow later.
+Two batches of SLURM jobs, with the same settings as the earlier LiF runs
+(QE 7.4, 40 Ry).
 
-## Prerequisites
+| Batch | Jobs | Status | Send back |
+|---|---|---|---|
+| 1: stages 0–2 (preflight, 2 pilots, 4 cutoff checks) | 7 | **Done.** Finished 2026-12-02, received 2026-12-03 | Nothing more. Please do not send `qe_campaign_results.tar.gz` again. |
+| 2: stage 3 (5 bulk replicas) | 5 | **To run now** | `qe_stage3_results.tar.gz` (about 150 MB) |
 
-| Requirement | Notes |
-|---|---|
-| **SLURM account** | The one from the earlier `QE_JOB` scripts |
-| **QuantumESPRESSO 7.4** | Loaded by the scripts |
-| **Pseudopotentials** | Nothing to do; they come with the repo |
-
-### 1. Get the files
-
-```bash
-git clone https://github.com/jorgemunozl/mlpdft.git
-cd mlpdft/assets/quantum_expresso/campaign-2026-11
-```
-
-### 2. Configure
-
-```bash
-cp config.env.example config.env
-nano config.env
-```
-
-Set `SLURM_ACCOUNT` and `SCRATCH_BASE` (e.g. `/scratch/user/<you>/QE/campaign-2026-11`).
-
-### 3. Submit
-
-```bash
-./submit.sh all
-```
-
-### 4. Check after ~15 minutes
-
-```bash
-cat stage0_preflight/*/preflight.log
-```
-
-- `PREFLIGHT PASS`: done; the rest runs by itself.
-- `PREFLIGHT FAIL`, or any job that stops early or runs out of time: send me
-  its `pw.out` and `slurm.e*` files.
-
-## 5. Give me the results
-
-When `squeue -u $USER` shows no jobs left:
-
-```bash
-tar czf qe_campaign_results.tar.gz stage0_preflight stage1_pilot stage2_cutoff
-```
-
-Send me `qe_campaign_results.tar.gz`.
-
-## Second batch: 5 bulk replicas (stage 3)
-
-Standalone version with checks: `assets/runs/run_qe_stage3.md`.
+## Batch 2: stage 3, five bulk replicas (to run now)
 
 5 jobs, about 21 h each if they run in parallel (30 h limit). Same settings,
-same `config.env`.
+same `config.env` as batch 1. Version with more checks:
+[`run_qe_stage3.md`](run_qe_stage3.md) (`RUN_STAGE3.md` in `qe-stage3-inputs.tar.gz`).
+
+### 1. Get the stage 3 inputs
+
+You need the folder `stage3_replicas_bulk_LiF` next to `stage0_preflight`,
+`stage1_pilot` and `stage2_cutoff`. It is not in the November files.
+
+- If your copy is a git clone:
+  ```bash
+  cd mlpdft
+  git pull --ff-only
+  ```
+- If your copy came from `campaign-2026-11.tar.gz`: extract
+  `qe-stage3-inputs.tar.gz` in the same folder where you extracted that
+  archive (the one that holds `quantum_expresso/`):
+  ```bash
+  tar xzf qe-stage3-inputs.tar.gz
+  ```
+
+Then:
 
 ```bash
-cd mlpdft
-git pull
-cd assets/quantum_expresso/campaign-2026-11
+cd assets/quantum_expresso/campaign-2026-11   # or quantum_expresso/campaign-2026-11
+ls stage3_replicas_bulk_LiF
+```
+
+It should list `bulk_LiF_svr_s103` … `bulk_LiF_svr_s107`.
+
+### 2. Submit
+
+```bash
 ./submit.sh stage3_replicas_bulk_LiF
 ```
 
-Nothing else to check: these jobs do not wait for a preflight. If a job stops
+It prints 5 job ids. These jobs do not wait for a preflight. If a job stops
 early or runs out of time, send me its `pw.out` and `slurm.e*` files.
 
-When `squeue -u $USER` shows no jobs left:
+### 3. When `squeue -u $USER` shows no jobs left
 
 ```bash
 tar czf qe_stage3_results.tar.gz stage3_replicas_bulk_LiF
+tar tzf qe_stage3_results.tar.gz | grep -c '/pw.out$'
 ```
 
-Send me `qe_stage3_results.tar.gz`.
+The second command must print `5`. Send me `qe_stage3_results.tar.gz`.
+
+## Batch 1: stages 0–2 (done; kept for reference)
+
+Finished on 2026-12-02. Its archive, `qe_campaign_results.tar.gz`, arrived on
+2026-12-03 and is complete; there is nothing left to do for this batch.
+
+<details>
+<summary>The original steps</summary>
+
+1. Get the files:
+   ```bash
+   git clone https://github.com/jorgemunozl/mlpdft.git
+   cd mlpdft/assets/quantum_expresso/campaign-2026-11
+   ```
+2. Configure: `cp config.env.example config.env`, then set `SLURM_ACCOUNT` and
+   `SCRATCH_BASE` (e.g. `/scratch/user/<you>/QE/campaign-2026-11`) in it.
+3. Submit: `./submit.sh all`.
+4. After about 15 minutes, `cat stage0_preflight/*/preflight.log` should say
+   `PREFLIGHT PASS`.
+5. Results (already received):
+   `tar czf qe_campaign_results.tar.gz stage0_preflight stage1_pilot stage2_cutoff`.
+
+</details>

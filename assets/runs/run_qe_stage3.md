@@ -6,6 +6,10 @@ the first batch: QE 7.4, 40 Ry, the same pseudopotentials and the SVR
 thermostat of the `bulk_svr_s101` pilot. Only the starting positions differ.
 These runs become the independent calibration and test data of the study.
 
+The first batch (stages 0–2) is finished and its archive,
+`qe_campaign_results.tar.gz`, arrived on 2026-12-03. Please do not send it
+again: this batch produces a different archive, `qe_stage3_results.tar.gz`.
+
 | | |
 |---|---|
 | **Jobs** | 5, independent: `bulk_LiF_svr_s103` … `bulk_LiF_svr_s107` |
@@ -13,26 +17,40 @@ These runs become the independent calibration and test data of the study.
 | **Expected time** | about 21 h per job if they run in parallel, plus queue time |
 | **Configuration** | the `config.env` from the first batch; nothing new to set |
 
-## 1. Update the code
+## 1. Get the stage 3 inputs
+
+The jobs live in a new folder, `stage3_replicas_bulk_LiF`, next to
+`stage0_preflight`, `stage1_pilot` and `stage2_cutoff`. The November files do
+not have it.
+
+- **Your copy is a git clone:**
+  ```bash
+  cd mlpdft
+  git pull --ff-only
+  cd assets/quantum_expresso/campaign-2026-11
+  ```
+  If git says it cannot fast-forward, send me the output of `git status`.
+- **Your copy came from `campaign-2026-11.tar.gz`:** extract
+  `qe-stage3-inputs.tar.gz` in the folder where you extracted that archive
+  (the one that holds `quantum_expresso/`), then go to the campaign folder:
+  ```bash
+  tar xzf qe-stage3-inputs.tar.gz
+  cd quantum_expresso/campaign-2026-11
+  ```
+
+Check:
 
 ```bash
-cd mlpdft
-git fetch origin
-git merge --ff-only origin/qe/stage3-svr
-ls assets/quantum_expresso/campaign-2026-11/stage3_replicas_bulk_LiF
+ls stage3_replicas_bulk_LiF
 ```
 
-The last command should list the 5 folders `bulk_LiF_svr_s103` to
-`bulk_LiF_svr_s107`.
-
-- If git says `origin/qe/stage3-svr` does not exist, the branch is already
-  merged: run `git pull --ff-only` instead.
-- If git says it cannot fast-forward, send me the output of `git status`.
+It should list the 5 folders `bulk_LiF_svr_s103` to `bulk_LiF_svr_s107`.
 
 ## 2. Submit
 
+From the campaign folder:
+
 ```bash
-cd assets/quantum_expresso/campaign-2026-11
 ./submit.sh stage3_replicas_bulk_LiF
 ```
 
@@ -71,6 +89,9 @@ can be continued; I will send the restart command if one is needed.
 
 ```bash
 tar czf qe_stage3_results.tar.gz stage3_replicas_bulk_LiF
+tar tzf qe_stage3_results.tar.gz | grep -c '/pw.out$'
 ```
 
-Send me `qe_stage3_results.tar.gz` (about 150 MB).
+The second command must print `5` (one `pw.out` per replica). Send me
+`qe_stage3_results.tar.gz`, about 150 MB. An archive of about 60 MB named
+`qe_campaign_results.tar.gz` is the first batch, which I already have.
