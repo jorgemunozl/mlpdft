@@ -44,3 +44,6 @@ lammps_example/
 # Shift-ladder runs and the offline staging (scripts/stage_offline.sh)
 run_outputs/
 staged/
+
+# Everything the cluster sends back (scripts/cluster_inventory.py)
+cluster_outputs/

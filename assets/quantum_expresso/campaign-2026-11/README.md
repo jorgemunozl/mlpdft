@@ -67,7 +67,15 @@ overwritten. The cutoff jobs skip every single point that already finished.
 
 ## Bring back
 
-Copy these into the dataset folder (`/home/jorge/project/mlpdft/dataset`):
+Keep every archive the cluster sends in `cluster_outputs/` (gitignored):
+
+```bash
+python scripts/cluster_inventory.py ingest ~/Downloads/qe_stage3_results.tar.gz   # keeps it in inbox/, unpacks it
+python scripts/cluster_inventory.py link-dataset   # the dataset/ entries below, as links
+python scripts/cluster_inventory.py check          # cluster_outputs/INVENTORY.md: what is still missing
+```
+
+`link-dataset` makes these entries in the dataset folder (`/home/jorge/project/mlpdft/dataset`):
 
 | From | To |
 |---|---|
