@@ -15,7 +15,12 @@ with ``--root`` or the ``CLUSTER_OUTPUTS`` variable) holds:
                                    here with a link left at the old path, and
                                    legacy/<name>.sha256 listing every file
     dataset.sha256                 every file of dataset/ (indexed in place, not moved)
-    INVENTORY.md                   written by ``check``
+    inbox/LEDGER.tsv               every download, dated, new or duplicate
+    inbox/RECEIVED.json            which archive brought each unpacked file
+    legacy/ADOPTED.json            when each legacy folder was moved in
+    INVENTORY.md                   written by ``check``, with when each output ran
+                                   (from pw.x's own start/end lines or the log
+                                   timestamps) and when it reached this machine
 
 What is expected comes from the repository: every QE job folder under
 ``assets/quantum_expresso/campaign-2026-11``, every node in
@@ -90,6 +95,8 @@ class Item:
     status: str  # ok | missing | incomplete | warning
     detail: str = ""
     fetch: str = ""  # what to download when not ok
+    ran: str = ""  # start -> end, from the outputs themselves
+    received: str = ""  # when it reached this machine
 
 
 # --------------------------------------------------------------------- helpers
@@ -130,6 +137,145 @@ def size_text(path: Path) -> str:
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1000
     return ""
+
+
+# ---------------------------------------------------------------------- dates
+
+MONTHS = {m: i for i, m in enumerate(
+    ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
+QE_START = re.compile(r"starts on\s+(\d{1,2})([A-Z][a-z]{2})(\d{4}) at\s+(\d{1,2}):\s*(\d{1,2}):\s*(\d{1,2})")
+QE_END = re.compile(r"terminated on:\s+(\d{1,2}):\s*(\d{1,2}):\s*(\d{1,2})\s+(\d{1,2})([A-Z][a-z]{2})(\d{4})")
+LOG_STAMP = re.compile(r"(?m)^\[?(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})")
+LEDGER = "LEDGER.tsv"
+LEDGER_HEAD = ["downloaded", "ingested", "event", "inbox file", "sha256 (first 16)", "original file"]
+RECEIVED = "RECEIVED.json"
+ADOPTED = "ADOPTED.json"
+Span = tuple  # (start or None, end or None)
+# Clocks the outputs were stamped with; everything is shown in Peru time.
+PERU_TZ = "America/Lima"
+CLUSTER_TZ = "America/Chicago"  # TAMU FASTER, College Station (pw.x and job logs)
+RUNPOD_TZ = "UTC"  # RunPod containers
+
+
+def peru(t: dt.datetime | None, zone: str) -> dt.datetime | None:
+    if t is None:
+        return None
+    from zoneinfo import ZoneInfo
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=ZoneInfo(zone))
+    return t.astimezone(ZoneInfo(PERU_TZ)).replace(tzinfo=None)
+
+
+def head_text(path: Path, nbytes: int = 20_000) -> str:
+    with open(path, "rb") as fh:
+        return fh.read(nbytes).decode("utf-8", "replace")
+
+
+def _qe_time(day, mon, year, h, m, sec):
+    if mon not in MONTHS:
+        return None
+    return dt.datetime(int(year), MONTHS[mon], int(day), int(h), int(m), int(sec))
+
+
+def qe_span(outs: list[Path]) -> Span:
+    """Start and end as pw.x prints them (the cluster's local clock)."""
+    if not outs:
+        return None, None
+    m = QE_START.search(head_text(outs[0]))
+    start = _qe_time(*m.groups()) if m else None
+    m = QE_END.search(tail_text(outs[-1], 5_000))
+    end = _qe_time(*(m.groups()[3:] + m.groups()[:3])) if m else None
+    return start, end
+
+
+def log_span(paths: list[Path]) -> Span:
+    """First and last timestamp at the start of a log line."""
+    first = last = None
+    for p in paths:
+        if not p.is_file():
+            continue
+        head = LOG_STAMP.findall(head_text(p, 2_000_000))
+        tail = LOG_STAMP.findall(tail_text(p, 50_000))
+        if head:
+            t = dt.datetime(*map(int, head[0]))
+            first = t if first is None else min(first, t)
+        if tail:
+            t = dt.datetime(*map(int, tail[-1]))
+            last = t if last is None else max(last, t)
+    return first, last
+
+
+def merge_spans(spans: list[Span]) -> Span:
+    starts = [a for a, _ in spans if a]
+    ends = [b for _, b in spans if b]
+    return (min(starts) if starts else None), (max(ends) if ends else None)
+
+
+def span_text(span: Span, zone: str) -> str:
+    """The span in Peru time; `zone` is the clock the stamps were written in."""
+    start, end = peru(span[0], zone), peru(span[1], zone)
+    if start and end:
+        same = start.date() == end.date()
+        return f"{start:%Y-%m-%d %H:%M} → {end:%H:%M}" if same else f"{start:%Y-%m-%d %H:%M} → {end:%Y-%m-%d %H:%M}"
+    if start:
+        return f"{start:%Y-%m-%d %H:%M} → (no end line)"
+    if end:
+        return f"? → {end:%Y-%m-%d %H:%M}"
+    return ""
+
+
+def mtime_span(folder: Path) -> Span:
+    times = [(folder / rel).stat().st_mtime for rel in walk_files(folder)]
+    if not times:
+        return None, None
+    return (peru(dt.datetime.fromtimestamp(min(times), dt.timezone.utc), PERU_TZ),
+            peru(dt.datetime.fromtimestamp(max(times), dt.timezone.utc), PERU_TZ))
+
+
+def read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def ledger_rows(root: Path) -> list[list[str]]:
+    f = root / "inbox" / LEDGER
+    if not f.exists():
+        return []
+    return [line.split("\t") for line in f.read_text().splitlines()[1:] if line.strip()]
+
+
+def append_ledger(root: Path, row: list[str]) -> None:
+    f = root / "inbox" / LEDGER
+    if not f.exists():
+        f.write_text("\t".join(LEDGER_HEAD) + "\n")
+    with open(f, "a") as fh:
+        fh.write("\t".join(row) + "\n")
+
+
+def received_text(root: Path, rels: list[str]) -> str:
+    """Download date of the archive(s) that brought these files (first download)."""
+    got = read_json(root / "inbox" / RECEIVED, {})
+    first = {}
+    for row in ledger_rows(root):
+        if row[2] == "received":
+            first.setdefault(row[3], row[0][:10])
+    names = sorted({got[r] for r in rels if r in got})
+    return ", ".join(first.get(n, "?") for n in names)
+
+
+def hf_received(root: Path, folder: str, run: str) -> str:
+    data = read_json(root / folder / HF_FILES, {})
+    up = (data.get("uploaded") or {}).get(run)
+    synced = (data.get("synced_runs") or {}).get(run) or data.get("synced")
+    parts = []
+    if up:
+        a, b = (f"{peru(dt.datetime.fromisoformat(x), PERU_TZ):%Y-%m-%d}" for x in (up[0], up[-1]))
+        parts.append(f"uploaded {a}" if a == b else f"uploaded {a} → {b}")
+    if synced:
+        parts.append(f"copied here {synced[:10]}")
+    return "; ".join(parts)
 
 
 # ------------------------------------------------------------------ QE checks
@@ -184,10 +330,14 @@ def qe_items(repo: Path, root: Path) -> list[Item]:
                 detail = f"{len(inputs) - len(bad)}/{len(inputs)} single points"
                 if bad and len(bad) < len(inputs):
                     detail += "; missing or unfinished: " + ", ".join(bad)
-                items.append(Item("QE", rel, status, detail, fetch if bad else ""))
+                outs = sorted((got / "outputs").glob("*.out")) if (got / "outputs").is_dir() else []
+                items.append(Item("QE", rel, status, detail, fetch if bad else "",
+                                  ran=span_text(merge_spans([qe_span([o]) for o in outs]), CLUSTER_TZ),
+                                  received=received_text(root, [o.relative_to(root).as_posix() for o in outs])))
                 continue
             pw_in = (job / "pw.in").read_text() if (job / "pw.in").exists() else ""
-            status, detail = check_pw(pw_outputs(got), pw_in)
+            outs = pw_outputs(got)
+            status, detail = check_pw(outs, pw_in)
             if status == "ok" and (got / "pw.in").exists() and (job / "pw.in").exists() \
                     and (got / "pw.in").read_bytes() != (job / "pw.in").read_bytes():
                 status, detail = "warning", detail + "; pw.in differs from the repository's"
@@ -199,7 +349,9 @@ def qe_items(repo: Path, root: Path) -> list[Item]:
                     status, detail = "warning", "preflight.log does not say PREFLIGHT PASS"
                 else:
                     detail += "; PREFLIGHT PASS"
-            items.append(Item("QE", rel, status, detail, fetch if status in ("missing", "incomplete") else ""))
+            items.append(Item("QE", rel, status, detail, fetch if status in ("missing", "incomplete") else "",
+                              ran=span_text(qe_span(outs), CLUSTER_TZ),
+                              received=received_text(root, [o.relative_to(root).as_posix() for o in outs])))
     return items
 
 
@@ -263,7 +415,10 @@ def gpu_node_item(repo: Path, root: Path, run_id: str) -> Item:
     status = "ok" if not bad else "incomplete"
     if status == "ok" and "no run.log" in parts:
         status = "warning"
-    return Item("GPU", run_id, status, "; ".join(parts), fetch if bad else "")
+    received = received_text(root, [(node / "run.log").relative_to(root).as_posix()]) \
+        or hf_received(root, GPU_DIR, run_id)
+    return Item("GPU", run_id, status, "; ".join(parts), fetch if bad else "",
+                ran=span_text(log_span([node / "run.log"]), CLUSTER_TZ), received=received)
 
 
 def smoke_items(repo: Path, root: Path) -> list[Item]:
@@ -285,13 +440,18 @@ def smoke_items(repo: Path, root: Path) -> list[Item]:
             restart = log
     fetch = (f"the slurm-shift-ladder-<job id>.out of the {SMOKE_ID} jobs, into "
              f"{GPU_DIR}/{SLURM_LOGS}/")
+    def dates(log):
+        if log is None:
+            return {}
+        return {"ran": span_text(log_span([log]), CLUSTER_TZ),
+                "received": received_text(root, [log.relative_to(root).as_posix()])}
     return [
         Item("GPU", f"{SMOKE_ID} (smoke check)", "ok" if first else "missing",
              f"log {first.name}" if first else f"a log ending 'completed: {' '.join(groups)}' and 'failed: none'",
-             "" if first else fetch),
+             "" if first else fetch, **dates(first)),
         Item("GPU", f"{SMOKE_ID} (restart check)", "ok" if restart else "missing",
              f"log {restart.name}" if restart else "a log with 'finished on an earlier attempt, kept' for every group",
-             "" if restart else fetch),
+             "" if restart else fetch, **dates(restart)),
     ]
 
 
@@ -374,6 +534,13 @@ def legacy_items(root: Path, verify: bool = False) -> list[Item]:
         if item.status == "missing":
             item.detail = f"{what}; not moved in yet (expected at {where}): run adopt-legacy"
         else:
+            logs = [p for p in dest.rglob("*.log") if "debug" not in p.name and not p.is_symlink()]
+            item.ran = span_text(log_span(logs), CLUSTER_TZ)
+            files = mtime_span(dest)
+            if files[0]:
+                item.detail += f"; file dates {files[0]:%Y-%m-%d} → {files[1]:%Y-%m-%d}"
+            moved = read_json(root / LEGACY_DIR / ADOPTED, {}).get(name, {}).get("moved")
+            item.received = f"moved here {moved[:10]}" if moved else ""
             src = legacy_source(root, where)
             if src.is_symlink() and src.resolve() == dest.resolve():
                 item.detail += f"; old path {where} links here"
@@ -424,6 +591,11 @@ def adopt_legacy(root: Path) -> int:
             listed = hash_tree(dest)
             write_sum_file(sums, listed)
             print(f"{name}: {len(listed)} files checksummed")
+        adopted = read_json(root / LEGACY_DIR / ADOPTED, {})
+        if name not in adopted:  # the link left at the old path was made by the move
+            moved = dt.datetime.fromtimestamp(os.lstat(src).st_mtime).isoformat(timespec="seconds")
+            adopted[name] = {"moved": moved, "from": where}
+            (root / LEGACY_DIR / ADOPTED).write_text(json.dumps(adopted, indent=1, sort_keys=True) + "\n")
     write_legacy_readme(root)
     for p in problems:
         print(f"not done: {p}", file=sys.stderr)
@@ -435,6 +607,20 @@ def adopt_legacy(root: Path) -> int:
 def dataset_item(root: Path, dataset: Path, verify: bool = False) -> Item:
     return sums_item("Dataset", "dataset/", dataset, root / DATASET_SUMS, verify,
                      f"QE trajectories and derived sets, indexed in place at {dataset}", "index-dataset")
+
+
+def dataset_runs(dataset: Path) -> list[tuple[str, str, str]]:
+    """(QE output, when it ran, size) for every pw.x output in dataset/ (links skipped)."""
+    rows = []
+    if not dataset.is_dir():
+        return rows
+    for rel in sorted(walk_files(dataset)):
+        if not rel.endswith(".out"):
+            continue
+        span = qe_span([dataset / rel])
+        if span[0] or span[1]:
+            rows.append((rel, span_text(span, CLUSTER_TZ), size_text(dataset / rel)))
+    return rows
 
 
 def index_dataset(root: Path, dataset: Path) -> int:
@@ -460,7 +646,10 @@ def runpod_items(root: Path) -> list[Item]:
         detail = f"{len(files)} files, {sum(files.values()) / 1e6:.1f} MB"
         if bad:
             detail += f"; {len(bad)} missing or of another size (first: {bad[0]})"
-        items.append(Item("RunPod", run, status, detail, "" if status == "ok" else "run: sync-hf --all"))
+        logs = [folder / "run.log"] if (folder / "run.log").is_file() else \
+            [p for p in folder.rglob("*.log") if "debug" not in p.name]
+        items.append(Item("RunPod", run, status, detail, "" if status == "ok" else "run: sync-hf --all",
+                          ran=span_text(log_span(logs), RUNPOD_TZ), received=hf_received(root, RUNPOD_DIR, run)))
     return items
 
 
@@ -470,14 +659,14 @@ def inbox_rows(root: Path) -> list[tuple[str, str, str]]:
     sums = read_sums(root)
     rows = []
     for p in sorted((root / "inbox").glob("*")) if (root / "inbox").is_dir() else []:
-        if p.name == "SHA256SUMS" or not p.is_file():
+        if p.name in ("SHA256SUMS", LEDGER, RECEIVED) or not p.is_file():
             continue
         digest = next((h for h, n in sums.items() if n == p.name), "")
         rows.append((p.name, size_text(p), digest[:16]))
     return rows
 
 
-def write_inventory(root: Path, items: list[Item]) -> Path:
+def write_inventory(root: Path, items: list[Item], dataset: Path | None = None) -> Path:
     try:
         from zoneinfo import ZoneInfo
         now = dt.datetime.now(ZoneInfo("America/Lima")).strftime("%Y-%m-%d %H:%M Peru time")
@@ -492,24 +681,39 @@ def write_inventory(root: Path, items: list[Item]) -> Path:
         f"{counts['ok']} complete, {counts['warning']} with a warning, "
         f"{counts['incomplete']} incomplete, {counts['missing']} missing (of {len(items)}).",
         "",
+        "All times are Peru time (UTC-5). Ran: start and end as the outputs record them (pw.x's own",
+        "start and end lines, or the first and last log timestamp), converted from the cluster's",
+        "US Central clock or RunPod's UTC. Received: when the output reached this machine (the",
+        "download date of its archive, its upload to the results repository, or the date a legacy",
+        "folder was moved in).",
+        "",
     ]
     for section, title in (("QE", "QE campaign 2026-11 (`qe-campaign-2026-11/`)"),
                            ("GPU", "GPU shift-ladder campaign, tag cluster-run-2 (`shift-ladder-gpu/`)"),
                            ("RunPod", "GPU runs on RunPod, mirror of the results repository (`runpod-gpu/`)"),
                            ("Legacy", "Experiments before design C (`legacy/`)"),
                            ("Dataset", "Dataset, indexed in place (`dataset.sha256`)")):
-        lines += [f"## {title}", "", "| Item | Status | Detail |", "|---|---|---|"]
+        lines += [f"## {title}", "", "| Item | Status | Ran | Received | Detail |", "|---|---|---|---|---|"]
         for i in items:
             if i.section == section:
-                lines.append(f"| `{i.name}` | {i.status} | {i.detail.replace('|', '/')} |")
+                lines.append(f"| `{i.name}` | {i.status} | {i.ran} | {i.received} | {i.detail.replace('|', '/')} |")
         lines.append("")
+        if section == "Dataset" and dataset is not None:
+            runs = dataset_runs(dataset)
+            lines += ["Each pw.x output in `dataset/`, with the dates it prints:", "",
+                      "| Output | Ran | Size |", "|---|---|---|"]
+            lines += [f"| `{r}` | {when} | {size} |" for r, when, size in runs] or ["| none | | |"]
+            lines.append("")
     todo = [i for i in items if i.fetch]
     lines += ["## To download", ""]
     lines += [f"- `{i.name}`: {i.fetch}" for i in todo] or ["Nothing: every expected output is here."]
     lines += ["", "Put each archive in `inbox/` with `python scripts/cluster_inventory.py ingest <archive>`.", ""]
     rows = inbox_rows(root)
-    lines += ["## Archives received (`inbox/`)", "", "| File | Size | SHA-256 (first 16) |", "|---|---|---|"]
+    lines += ["## Archives kept (`inbox/`)", "", "| File | Size | SHA-256 (first 16) |", "|---|---|---|"]
     lines += [f"| `{n}` | {s} | `{h}` |" for n, s, h in rows] or ["| none | | |"]
+    lines += ["", "## Downloads, dated (`inbox/LEDGER.tsv`)", "",
+              "| " + " | ".join(LEDGER_HEAD) + " |", "|" + "---|" * len(LEDGER_HEAD)]
+    lines += ["| " + " | ".join(r) + " |" for r in ledger_rows(root)] or ["| none |" + " |" * (len(LEDGER_HEAD) - 1)]
     lines.append("")
     path = root / "INVENTORY.md"
     path.write_text("\n".join(lines))
@@ -520,11 +724,13 @@ def check(repo: Path, root: Path, quiet: bool = False, verify: bool = False) -> 
     root.mkdir(parents=True, exist_ok=True)
     items = (qe_items(repo, root) + gpu_items(repo, root) + runpod_items(root)
              + legacy_items(root, verify) + [dataset_item(root, root.parent / "dataset", verify)])
-    path = write_inventory(root, items)
+    path = write_inventory(root, items, root.parent / "dataset")
     if not quiet:
         width = max(len(i.name) for i in items)
         for i in items:
-            print(f"{i.status:10s} {i.name:{width}s}  {i.detail}")
+            dates = "  ".join(x for x in (f"ran {i.ran}" if i.ran else "",
+                                          f"received {i.received}" if i.received else "") if x)
+            print(f"{i.status:10s} {i.name:{width}s}  {dates or i.detail}")
         print(f"inventory: {path}")
     return 0 if all(i.status in ("ok", "warning") for i in items) else 1
 
@@ -570,17 +776,24 @@ def ingest(repo: Path, root: Path, archive: Path) -> int:
     inbox.mkdir(parents=True, exist_ok=True)
     digest = sha256(archive)
     sums = read_sums(root)
+    downloaded = peru(dt.datetime.fromtimestamp(archive.stat().st_mtime, dt.timezone.utc), PERU_TZ)
+    now = f"{peru(dt.datetime.now(dt.timezone.utc), PERU_TZ):%Y-%m-%d %H:%M}"
     if digest in sums:
         kept = inbox / sums[digest]
+        if archive.parent != inbox.resolve():  # not just re-reading our own copy
+            append_ledger(root, [f"{downloaded:%Y-%m-%d %H:%M}", now, "duplicate", kept.name,
+                                 digest[:16], archive.name])
         print(f"already received as inbox/{kept.name}; unpacking again skips identical files")
     else:
-        kept = inbox / f"{dt.date.today().isoformat()}_{archive.name}"
+        kept = inbox / f"{downloaded:%Y-%m-%d}_{archive.name}"
         if kept.exists():
-            kept = inbox / f"{dt.datetime.now().strftime('%Y-%m-%d_%H%M%S')}_{archive.name}"
+            kept = inbox / f"{downloaded:%Y-%m-%d_%H%M%S}_{archive.name}"
         shutil.copy2(archive, kept)
         with open(inbox / "SHA256SUMS", "a") as fh:
             fh.write(f"{digest}  {kept.name}\n")
+        append_ledger(root, [f"{downloaded:%Y-%m-%d %H:%M}", now, "received", kept.name, digest[:16], archive.name])
         print(f"kept as inbox/{kept.name} (sha256 {digest[:16]}…)")
+    got = read_json(inbox / RECEIVED, {})
     ids = set(node_ids(repo)) | {SMOKE_ID}
     with tarfile.open(kept) as tf:
         members = tf.getmembers()
@@ -606,6 +819,7 @@ def ingest(repo: Path, root: Path, archive: Path) -> int:
             if dest.exists():
                 if dest.read_bytes() == data:
                     same += 1
+                    got.setdefault(rel.as_posix(), kept.name)
                 else:
                     conflicts.append(rel.as_posix())
                 continue
@@ -613,8 +827,10 @@ def ingest(repo: Path, root: Path, archive: Path) -> int:
             tmp = dest.with_name(dest.name + ".part")
             tmp.write_bytes(data)
             os.replace(tmp, dest)
-            os.utime(dest, (m.mtime, m.mtime))
+            os.utime(dest, (m.mtime, m.mtime))  # keep the cluster's file dates
+            got[rel.as_posix()] = kept.name
             written += 1
+    (inbox / RECEIVED).write_text(json.dumps(got, indent=0, sort_keys=True) + "\n")
     print(f"unpacked {written} new files, {same} already identical")
     for c in conflicts:
         print(f"not overwritten (a different file is already there): {c}", file=sys.stderr)
@@ -694,21 +910,30 @@ def sync_hf(repo: Path, root: Path, run_ids: list[str], all_runs: bool = False) 
             files.setdefault(top, {})[rest] = s.size or 0
     cluster = set(node_ids(repo)) | {SMOKE_ID}
     ids = sorted(files) if all_runs else (run_ids or sorted(cluster))
-    mirrored = {}
+    uploads: dict[str, list[str]] = {}
+    for c in HfApi().list_repo_commits(results_repo):
+        m = re.match(r"run ([^/\s]+)", c.title or "")
+        if m:
+            uploads.setdefault(m.group(1), []).append(c.created_at.isoformat(timespec="seconds"))
+    mirrored: dict[str, dict[str, dict]] = {GPU_DIR: {}, RUNPOD_DIR: {}}
     for run_id in ids:
         if run_id not in files:
             print(f"{run_id}: not in {results_repo} yet")
             continue
         dest = GPU_DIR if run_id in cluster else RUNPOD_DIR
         snapshot_download(results_repo, revision=info.sha, allow_patterns=[f"{run_id}/*"], local_dir=root / dest)
-        if dest == RUNPOD_DIR:
-            mirrored[run_id] = files[run_id]
+        mirrored[dest][run_id] = files[run_id]
         print(f"{run_id}: synced into {dest}/")
-    if mirrored:
-        meta = root / RUNPOD_DIR / HF_FILES
-        data = json.loads(meta.read_text()) if meta.exists() else {"runs": {}}
-        data.update(repo=results_repo, revision=info.sha, synced=dt.datetime.now().isoformat(timespec="seconds"))
-        data["runs"].update(mirrored)
+    now = dt.datetime.now().isoformat(timespec="seconds")
+    for dest, runs in mirrored.items():
+        if not runs:
+            continue
+        meta = root / dest / HF_FILES
+        data = read_json(meta, {"runs": {}})
+        data.update(repo=results_repo, revision=info.sha, synced=now)
+        data.setdefault("runs", {}).update(runs)
+        data.setdefault("uploaded", {}).update({r: sorted(uploads[r]) for r in runs if r in uploads})
+        data.setdefault("synced_runs", {}).update({r: now for r in runs})
         meta.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
     return check(repo, root)
 

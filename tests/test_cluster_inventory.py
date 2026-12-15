@@ -254,3 +254,76 @@ def test_runpod_mirror_items(tmp_path):
     items = by_name(ci.runpod_items(root))
     assert items["run-a"].status == "ok"
     assert items["run-b"].status == "missing" and "sync-hf --all" in items["run-b"].fetch
+
+
+QE_HEAD = "     Program PWSCF v.7.4 starts on  1Dec2026 at 23:50:17 \n"
+QE_TAIL = "   This run was terminated on:  20:30: 9   2Dec2026            \n   JOB DONE.\n"
+
+
+def test_qe_span_reads_pw_x_start_and_end(tmp_path):
+    out = tmp_path / "pw.out"
+    out.write_text(QE_HEAD + "x\n" * 10 + QE_TAIL)
+    start, end = ci.qe_span([out])
+    assert start == ci.dt.datetime(2026, 12, 1, 23, 50, 17)
+    assert end == ci.dt.datetime(2026, 12, 2, 20, 30, 9)
+    assert ci.span_text((start, end), ci.PERU_TZ) == "2026-12-01 23:50 → 2026-12-02 20:30"
+    # the cluster's Central clock is one hour behind Peru in December
+    assert ci.span_text((start, end), ci.CLUSTER_TZ) == "2026-12-02 00:50 → 21:30"
+    same_day = (ci.dt.datetime(2026, 12, 1, 8, 38), ci.dt.datetime(2026, 12, 1, 8, 39))
+    assert ci.span_text(same_day, ci.PERU_TZ) == "2026-12-01 08:38 → 08:39"
+    assert ci.span_text(same_day, ci.RUNPOD_TZ) == "2026-12-01 03:38 → 03:39"
+
+
+def test_log_span_takes_first_and_last_stamp(tmp_path):
+    a, b = tmp_path / "a.log", tmp_path / "b.log"
+    a.write_text("2026-10-16 04:41:42.178 INFO: start\nno stamp\n2026-10-16 09:00:00.000 INFO: x\n")
+    b.write_text("[2026-10-17 01:02] done\n")
+    assert ci.log_span([a, b]) == (ci.dt.datetime(2026, 10, 16, 4, 41), ci.dt.datetime(2026, 10, 17, 1, 2))
+    assert ci.log_span([tmp_path / "none.log"]) == (None, None)
+
+
+def test_ingest_dates_every_download_and_each_file(tmp_path):
+    repo, root = make_repo(tmp_path), tmp_path / "out"
+    pw_out = (QE_HEAD + MD_DONE + QE_TAIL).encode()
+    arc = tar_with(tmp_path / "qe_stage3_results.tar.gz", {
+        "stage3_replicas_bulk_LiF/bulk_LiF_svr_s103/pw.out": pw_out})
+    stamp = ci.dt.datetime(2026, 12, 20, 14, 15, tzinfo=ci.dt.timezone.utc).timestamp()  # 09:15 in Peru
+    os_utime = __import__("os").utime
+    os_utime(arc, (stamp, stamp))
+    ci.ingest(repo, root, arc)
+    kept = root / "inbox" / "2026-12-20_qe_stage3_results.tar.gz"
+    assert kept.exists()  # named by the download date
+    copy = tmp_path / "again.tar.gz"
+    copy.write_bytes(arc.read_bytes())
+    ci.ingest(repo, root, copy)  # a second download of the same archive
+    ci.ingest(repo, root, kept)  # re-reading our own copy logs nothing
+    rows = ci.ledger_rows(root)
+    assert [r[2] for r in rows] == ["received", "duplicate"]
+    assert rows[0][0] == "2026-12-20 09:15" and rows[1][5] == "again.tar.gz"
+    item = by_name(ci.qe_items(repo, root))["stage3_replicas_bulk_LiF/bulk_LiF_svr_s103"]
+    assert item.received == "2026-12-20"
+    assert item.ran == "2026-12-02 00:50 → 21:30"  # pw.x's Central-time stamps, in Peru time
+    inventory = (root / "INVENTORY.md").read_text()
+    assert "| Item | Status | Ran | Received | Detail |" in inventory and "duplicate" in inventory
+
+
+def test_legacy_moved_date_and_upload_dates(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    root = checkout / "cluster_outputs"
+    src = checkout / "old"
+    (src / "logs").mkdir(parents=True)
+    (src / "logs" / "run.log").write_text("2026-10-16 04:41:42 INFO: a\n2026-10-16 07:00:00 INFO: b\n")
+    monkeypatch.setattr(ci, "LEGACY", [("exp-x", "old", "an old run")])
+    root.mkdir(parents=True)
+    ci.adopt_legacy(root)
+    item = by_name(ci.legacy_items(root))["exp-x"]
+    assert item.ran == "2026-10-16 04:41 → 07:00"
+    assert item.received.startswith("moved here ")
+    assert "file dates" in item.detail
+    mirror = root / ci.RUNPOD_DIR
+    mirror.mkdir()
+    (mirror / ci.HF_FILES).write_text(json.dumps({
+        "runs": {"r": {}}, "uploaded": {"r": ["2026-12-02T23:58:00+00:00", "2026-12-03T01:00:00+00:00"]},
+        "synced_runs": {"r": "2026-12-15T11:00:00"}}))
+    # 2026-12-03 01:00 UTC is still 2026-12-02 in Peru
+    assert ci.hf_received(root, ci.RUNPOD_DIR, "r") == "uploaded 2026-12-02; copied here 2026-12-15"
