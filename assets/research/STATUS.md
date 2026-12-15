@@ -68,8 +68,9 @@ in-distribution test wait for the replicas.
    (`assets/runs/run_shift_ladder_runpod.md`). Until the replicas exist its
    numbers are a pipeline check (ADR-0009 rule 10); its models are kept for the
    evaluation-only rerun.
-3. Meanwhile, on the cluster: analyse stages 1–2 (thermostat pilot, cutoff
-   check) when they finish, then submit stage 3 (bulk replicas).
+3. Stage 3 (5 bulk replicas) received 2026-12-15. Mean temperature passes the
+   ADR-0008 safeguard and the trend check fails; the replicas are kept with
+   that caveat (ADR-0008 note 2026-12-15).
 4. Evaluation-only rerun of the baseline once the replicas arrive:
    calibration, the in-distribution test and the leakage comparison.
 5. The other 11 nodes (rungs and seed sets; table in

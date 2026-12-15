@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-11-21
-revised: 2026-12-04
+revised: 2026-12-15
 phase: 2
 owner: jorge
 supersedes: —
@@ -41,6 +41,33 @@ superseded_by: —
 > already inspected), s103 and s104; test uses s105, s106 and s107. The
 > Andersen pilot (s102) stays a spare in-distribution set. Analysis:
 > artifacts folder `qe-campaign-2026-11-stages0-2/`.
+
+> **Note 2026-12-15: stage 3 safeguard outcome.** All 5 replicas ran 3,000
+> steps without SCF failures (received 2026-12-15). The safeguard, computed by
+> `src/mlpdft/utils/qe_temperature_safeguard.py` (output in the artifacts
+> folder `qe-campaign-2026-11-stage3/`), pooled over the 6 SVR runs and
+> 12,000 analysed steps:
+> - **Mean temperature 298.8 K:** passes (300 ± 10 K).
+> - **Trend:** +12.8 K per 1,000 steps (mean of the 6 run slopes), 4.2–6.4
+>   block-bootstrap standard errors for blocks of 25–200 steps. Fails as
+>   written.
+>
+> The runs do not drift one way. s105 cools by 19 K per 1,000 steps; the other
+> five warm by 16–23 K. Treating the 6 runs as independent, the slope spread
+> gives a standard error of 6.5 K per 1,000 steps, so the trend is 1.97 of
+> them. The within-run bootstrap errors are 2–3 times smaller because the
+> temperature fluctuates more slowly than its 200-step blocks: τ is 17–90
+> steps, and some runs keep an autocorrelation of 0.1–0.3 at a 400-step lag.
+> The cluster operator flagged the last-1,000-step means (s103 317 K, s104
+> 319 K, s107 317 K, s105 284 K). They lie 16–19 K from 300 K, about 1.7–2.0
+> standard errors at the runs' mean τ of 46 steps for a 64-atom cell.
+>
+> Decision, delegated by the owner and taken before any calibration or test
+> result was read: keep the replicas and the fixed split. The failed trend
+> check is reported as a caveat with these numbers. The calibration runs
+> (s101, s103, s104) average 303.9 K over the analysed steps and the test runs
+> (s105–s107) 293.6 K. Every in-distribution calibration result reports that
+> 10 K gap next to the calibration-to-test ratio of the DFT force RMS.
 
 # ADR-0008: 40 Ry labels only, and an MD protocol that decorrelates
 
