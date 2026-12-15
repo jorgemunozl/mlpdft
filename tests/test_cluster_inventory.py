@@ -14,6 +14,12 @@ ci = importlib.util.module_from_spec(spec)
 sys.modules["cluster_inventory"] = ci  # dataclasses look the module up
 spec.loader.exec_module(ci)
 
+@pytest.fixture(autouse=True)
+def no_real_legacy(monkeypatch):
+    """Tests never look at the real legacy folders."""
+    monkeypatch.setattr(ci, "LEGACY", [])
+
+
 MD_IN = "&control\n    calculation = 'md',\n    nstep = 3,\n/\n"
 MD_DONE = ("Entering Dynamics:    iteration =  3\n"
            "The maximum number of steps has been reached.\nEnd of molecular dynamics calculation\nJOB DONE.\n")
@@ -179,3 +185,72 @@ def test_link_dataset(tmp_path):
 def test_parse_env_default(tmp_path, text, groups):
     (tmp_path / "x.env").write_text(text)
     assert ci.parse_env(tmp_path / "x.env")["ARM_GROUPS"] == groups
+
+
+def test_adopt_legacy_moves_links_and_checksums(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    root = checkout / "cluster_outputs"
+    rel_src = checkout / "outputs" / "old_run"
+    abs_src = tmp_path / "elsewhere" / "exp"
+    for src in (rel_src, abs_src):
+        (src / "sub").mkdir(parents=True)
+        (src / "a.txt").write_text("a\n")
+        (src / "sub" / "b.csv").write_text("1,2\n")
+    monkeypatch.setattr(ci, "LEGACY", [("exp-x", "outputs/old_run", "relative"),
+                                       ("exp-y", str(abs_src), "absolute")])
+    root.mkdir(parents=True)
+    assert ci.adopt_legacy(root) == 0
+    for name, src in (("exp-x", rel_src), ("exp-y", abs_src)):
+        dest = root / ci.LEGACY_DIR / name
+        assert src.is_symlink() and src.resolve() == dest.resolve()
+        assert (src / "sub" / "b.csv").read_text() == "1,2\n"  # old path still works
+        assert len((root / ci.LEGACY_DIR / f"{name}.sha256").read_text().splitlines()) == 2
+    items = by_name(ci.legacy_items(root, verify=True))
+    assert items["exp-x"].status == "ok" and "checksums verified" in items["exp-x"].detail
+    assert "links here" in items["exp-x"].detail
+    assert (root / ci.LEGACY_DIR / "README.md").exists()
+    assert ci.adopt_legacy(root) == 0  # idempotent
+    dest = root / ci.LEGACY_DIR / "exp-x"
+    (dest / "sub" / "b.csv").write_text("changed\n")
+    assert by_name(ci.legacy_items(root))["exp-x"].status == "ok"  # sizes only without --verify
+    assert by_name(ci.legacy_items(root, verify=True))["exp-x"].status == "incomplete"
+    (dest / "a.txt").unlink()
+    assert "gone" in by_name(ci.legacy_items(root))["exp-x"].detail
+
+
+def test_adopt_legacy_refuses_to_clobber(tmp_path, monkeypatch):
+    root = tmp_path / "cluster_outputs"
+    (root / ci.LEGACY_DIR / "exp-x").mkdir(parents=True)
+    (tmp_path / "old").mkdir()
+    monkeypatch.setattr(ci, "LEGACY", [("exp-x", "old", "clash")])
+    assert ci.adopt_legacy(root) == 1
+    assert (tmp_path / "old").is_dir() and not (tmp_path / "old").is_symlink()
+
+
+def test_index_dataset_skips_links_and_flags_changes(tmp_path):
+    root, dataset = tmp_path / "cluster_outputs", tmp_path / "dataset"
+    root.mkdir()
+    (dataset / "RUN_A").mkdir(parents=True)
+    (dataset / "RUN_A" / "RUN_A.out").write_text("traj\n")
+    (dataset / "RUN_A" / "link.out").symlink_to(dataset / "RUN_A" / "RUN_A.out")
+    assert ci.dataset_item(root, dataset).status == "incomplete"  # no list yet
+    ci.index_dataset(root, dataset)
+    assert (root / ci.DATASET_SUMS).read_text().count("\n") == 1
+    assert ci.dataset_item(root, dataset, verify=True).status == "ok"
+    (dataset / "RUN_B.out").write_text("new\n")
+    item = ci.dataset_item(root, dataset)
+    assert item.status == "warning" and "index-dataset" in item.detail
+
+
+def test_runpod_mirror_items(tmp_path):
+    root = tmp_path / "cluster_outputs"
+    assert ci.runpod_items(root)[0].status == "missing"
+    mirror = root / ci.RUNPOD_DIR
+    (mirror / "run-a" / "committee").mkdir(parents=True)
+    (mirror / "run-a" / "committee" / "metrics.json").write_text("{}")
+    (mirror / ci.HF_FILES).write_text(json.dumps({"runs": {
+        "run-a": {"committee/metrics.json": 2},
+        "run-b": {"run.log": 10}}}))
+    items = by_name(ci.runpod_items(root))
+    assert items["run-a"].status == "ok"
+    assert items["run-b"].status == "missing" and "sync-hf --all" in items["run-b"].fetch

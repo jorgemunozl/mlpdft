@@ -9,18 +9,29 @@ with ``--root`` or the ``CLUSTER_OUTPUTS`` variable) holds:
     qe-campaign-2026-11/           QE outputs in the cluster's stage/job layout
     shift-ladder-gpu/<run id>/     one GPU node's results (its run_outputs/<run id>/train)
     shift-ladder-gpu/slurm-logs/   slurm-shift-ladder-<job id>.out files
+    runpod-gpu/<run id>/           GPU runs made elsewhere (RunPod), mirrored from the
+                                   results repository; HF_FILES.json lists what it holds
+    legacy/<name>/                 outputs of the experiments before design C, moved
+                                   here with a link left at the old path, and
+                                   legacy/<name>.sha256 listing every file
+    dataset.sha256                 every file of dataset/ (indexed in place, not moved)
     INVENTORY.md                   written by ``check``
 
 What is expected comes from the repository: every QE job folder under
 ``assets/quantum_expresso/campaign-2026-11``, every node in
-``configs/shift_ladder/nodes``, and the cluster smoke and restart checks.
+``configs/shift_ladder/nodes``, the cluster smoke and restart checks, the
+``LEGACY`` table below, and the two checksum lists.
 
-    python scripts/cluster_inventory.py check          # exit 1 while anything is missing
+    python scripts/cluster_inventory.py check [--verify] # exit 1 while anything is missing
     python scripts/cluster_inventory.py ingest ~/Downloads/qe_stage3_results.tar.gz
-    python scripts/cluster_inventory.py link-dataset   # dataset/ entries of the QE bring-back table
-    python scripts/cluster_inventory.py sync-hf        # GPU node results from the results repository
+    python scripts/cluster_inventory.py link-dataset     # dataset/ entries of the QE bring-back table
+    python scripts/cluster_inventory.py sync-hf [--all]  # GPU runs from the results repository
+    python scripts/cluster_inventory.py adopt-legacy     # move the LEGACY folders in, link them back
+    python scripts/cluster_inventory.py index-dataset    # (re)write dataset.sha256
 
-Only the standard library is needed, except for ``sync-hf`` (huggingface_hub).
+``check`` confirms that every listed file exists; ``--verify`` also re-hashes
+them. Only the standard library is needed, except for ``sync-hf``
+(huggingface_hub).
 """
 from __future__ import annotations
 
@@ -52,6 +63,24 @@ PILOT_NAMES = {
     "stage1_pilot/bulk_andersen_s102": "LIF64_KJPAW_PILOT_AND_S102",
 }
 REPLICA_JOB = re.compile(r"stage3_replicas_bulk_LiF/bulk_LiF_\w+_s(\d+)$")
+
+RUNPOD_DIR = "runpod-gpu"
+HF_FILES = "HF_FILES.json"
+LEGACY_DIR = "legacy"
+DATASET_SUMS = "dataset.sha256"
+# Outputs made before design C. (folder in legacy/, where it was, what it is).
+# A relative path is relative to the folder that holds cluster_outputs/.
+# The run ids and cluster folders come from each run's experiment_manifest.json.
+LEGACY = [
+    ("exp-01_lif_uq_001_runuq", "~/OpenResearch/uq-mlip-lithium-ion/uq_experiment_number_two",
+     "exp-01 committee, snapshots and MHC bootstrap, run lif_uq_001 (100 epochs), cluster folder Luis/runuq"),
+    ("exp-02_lif_uq_001_runuq_v2", "outputs/outputs_v3",
+     "exp-02 snapshots with committee and MHC bootstrap, run lif_uq_001 (150 epochs), cluster folder Luis/runuq_v2"),
+    ("exp-03_lif_uq_mhc_001_runuq_v3", "outputs/outputs_v4",
+     "exp-03 MHC and frozen probe, run lif_uq_mhc_001 (150 epochs), cluster folder Luis/runuq_v3"),
+    ("qe-job-folders_lack", "lack",
+     "older QE job folders (inputs, conversion scripts, SLURM logs), 2025-06 to 2026-07"),
+]
 
 
 @dataclass
@@ -270,6 +299,171 @@ def gpu_items(repo: Path, root: Path) -> list[Item]:
     return smoke_items(repo, root) + [gpu_node_item(repo, root, r) for r in node_ids(repo)]
 
 
+# ------------------------------------------------------------ checksum lists
+
+def walk_files(folder: Path) -> set[str]:
+    """Regular files under folder, relative; links are neither followed nor listed."""
+    out = set()
+    for dirpath, _dirs, names in os.walk(folder):
+        for name in names:
+            p = Path(dirpath) / name
+            if not p.is_symlink() and p.is_file():
+                out.add(p.relative_to(folder).as_posix())
+    return out
+
+
+def hash_tree(folder: Path) -> dict[str, str]:
+    return {rel: sha256(folder / rel) for rel in sorted(walk_files(folder))}
+
+
+def write_sum_file(path: Path, sums: dict[str, str]) -> None:
+    """sha256sum format, so `cd <folder> && sha256sum -c <file>` also works."""
+    path.write_text("".join(f"{h}  {rel}\n" for rel, h in sums.items()))
+
+
+def read_sum_file(path: Path) -> dict[str, str]:
+    out = {}
+    for line in path.read_text().splitlines():
+        if line.strip():
+            h, rel = line.split("  ", 1)
+            out[rel] = h
+    return out
+
+
+def sums_item(section: str, name: str, folder: Path, sum_file: Path, verify: bool, what: str,
+              fix: str) -> Item:
+    if not folder.is_dir():
+        return Item(section, name, "missing", f"{what}; folder not found")
+    if not sum_file.exists():
+        return Item(section, name, "incomplete", f"{what}; no checksum list: run {fix}")
+    sums = read_sum_file(sum_file)
+    present = walk_files(folder)
+    gone = sorted(set(sums) - present)
+    new = sorted(present - set(sums))
+    kept = sorted(set(sums) & present)
+    changed = [rel for rel in kept if sha256(folder / rel) != sums[rel]] if verify else []
+    size = sum((folder / rel).stat().st_size for rel in kept)
+    detail = f"{what}; {len(sums)} files, {size / 1e9:.2f} GB"
+    status = "ok"
+    if gone:
+        status = "incomplete"
+        detail += f"; {len(gone)} listed files gone (first: {gone[0]})"
+    if changed:
+        status = "incomplete"
+        detail += f"; {len(changed)} files changed since listed (first: {changed[0]})"
+    if new:
+        status = "warning" if status == "ok" else status
+        detail += f"; {len(new)} files not in the list (first: {new[0]}): run {fix}"
+    if verify and not gone and not changed:
+        detail += "; checksums verified"
+    return Item(section, name, status, detail)
+
+
+# --------------------------------------------------------------------- legacy
+
+def legacy_source(root: Path, where: str) -> Path:
+    p = Path(where).expanduser()
+    return p if p.is_absolute() else root.parent / p
+
+
+def legacy_items(root: Path, verify: bool = False) -> list[Item]:
+    items = []
+    for name, where, what in LEGACY:
+        dest = root / LEGACY_DIR / name
+        item = sums_item("Legacy", name, dest, root / LEGACY_DIR / f"{name}.sha256", verify, what, "adopt-legacy")
+        if item.status == "missing":
+            item.detail = f"{what}; not moved in yet (expected at {where}): run adopt-legacy"
+        else:
+            src = legacy_source(root, where)
+            if src.is_symlink() and src.resolve() == dest.resolve():
+                item.detail += f"; old path {where} links here"
+            else:
+                item.detail += f"; no link at the old path {where}"
+                item.status = "warning" if item.status == "ok" else item.status
+        items.append(item)
+    return items
+
+
+def write_legacy_readme(root: Path) -> None:
+    lines = [
+        "# Legacy outputs (before design C)",
+        "",
+        "Moved here unchanged by `scripts/cluster_inventory.py adopt-legacy`; a link at",
+        "each old path points here, so older records and analyses still resolve.",
+        "`<name>.sha256` lists every file (`cd <name> && sha256sum -c ../<name>.sha256`).",
+        "",
+        "| Folder | Old path | What |",
+        "|---|---|---|",
+    ]
+    lines += [f"| `{n}` | `{w}` | {t} |" for n, w, t in LEGACY]
+    (root / LEGACY_DIR / "README.md").write_text("\n".join(lines) + "\n")
+
+
+def adopt_legacy(root: Path) -> int:
+    (root / LEGACY_DIR).mkdir(parents=True, exist_ok=True)
+    problems = []
+    for name, where, _what in LEGACY:
+        src, dest = legacy_source(root, where), root / LEGACY_DIR / name
+        sums = root / LEGACY_DIR / f"{name}.sha256"
+        if src.is_symlink() and src.resolve() == dest.resolve():
+            print(f"{name}: already here, linked from {where}")
+        elif dest.exists():
+            problems.append(f"{name}: {dest} exists but {where} is not a link to it")
+            continue
+        elif src.is_symlink() or not src.is_dir():
+            problems.append(f"{name}: {where} is not a folder")
+            continue
+        elif src.stat().st_dev != dest.parent.stat().st_dev:
+            problems.append(f"{name}: {where} is on another disk; not moved")
+            continue
+        else:
+            os.rename(src, dest)  # same disk: a rename, nothing is copied
+            src.symlink_to(dest, target_is_directory=True)
+            print(f"{name}: moved from {where}; a link is left there")
+        if not sums.exists():
+            listed = hash_tree(dest)
+            write_sum_file(sums, listed)
+            print(f"{name}: {len(listed)} files checksummed")
+    write_legacy_readme(root)
+    for p in problems:
+        print(f"not done: {p}", file=sys.stderr)
+    return 1 if problems else 0
+
+
+# -------------------------------------------------------------------- dataset
+
+def dataset_item(root: Path, dataset: Path, verify: bool = False) -> Item:
+    return sums_item("Dataset", "dataset/", dataset, root / DATASET_SUMS, verify,
+                     f"QE trajectories and derived sets, indexed in place at {dataset}", "index-dataset")
+
+
+def index_dataset(root: Path, dataset: Path) -> int:
+    listed = hash_tree(dataset)
+    write_sum_file(root / DATASET_SUMS, listed)
+    print(f"{DATASET_SUMS}: {len(listed)} files of {dataset} (links into this folder are not listed)")
+    return 0
+
+
+# --------------------------------------------------------------------- runpod
+
+def runpod_items(root: Path) -> list[Item]:
+    meta = root / RUNPOD_DIR / HF_FILES
+    if not meta.exists():
+        return [Item("RunPod", "results repository", "missing", "not mirrored yet", "run: sync-hf --all")]
+    data = json.loads(meta.read_text())
+    items = []
+    for run, files in sorted(data["runs"].items()):
+        folder = root / RUNPOD_DIR / run
+        bad = [f for f, size in files.items()
+               if not (folder / f).is_file() or (folder / f).stat().st_size != size]
+        status = "ok" if not bad else ("missing" if len(bad) == len(files) else "incomplete")
+        detail = f"{len(files)} files, {sum(files.values()) / 1e6:.1f} MB"
+        if bad:
+            detail += f"; {len(bad)} missing or of another size (first: {bad[0]})"
+        items.append(Item("RunPod", run, status, detail, "" if status == "ok" else "run: sync-hf --all"))
+    return items
+
+
 # ------------------------------------------------------------------ inventory
 
 def inbox_rows(root: Path) -> list[tuple[str, str, str]]:
@@ -300,7 +494,10 @@ def write_inventory(root: Path, items: list[Item]) -> Path:
         "",
     ]
     for section, title in (("QE", "QE campaign 2026-11 (`qe-campaign-2026-11/`)"),
-                           ("GPU", "GPU shift-ladder campaign, tag cluster-run-2 (`shift-ladder-gpu/`)")):
+                           ("GPU", "GPU shift-ladder campaign, tag cluster-run-2 (`shift-ladder-gpu/`)"),
+                           ("RunPod", "GPU runs on RunPod, mirror of the results repository (`runpod-gpu/`)"),
+                           ("Legacy", "Experiments before design C (`legacy/`)"),
+                           ("Dataset", "Dataset, indexed in place (`dataset.sha256`)")):
         lines += [f"## {title}", "", "| Item | Status | Detail |", "|---|---|---|"]
         for i in items:
             if i.section == section:
@@ -319,9 +516,10 @@ def write_inventory(root: Path, items: list[Item]) -> Path:
     return path
 
 
-def check(repo: Path, root: Path, quiet: bool = False) -> int:
+def check(repo: Path, root: Path, quiet: bool = False, verify: bool = False) -> int:
     root.mkdir(parents=True, exist_ok=True)
-    items = qe_items(repo, root) + gpu_items(repo, root)
+    items = (qe_items(repo, root) + gpu_items(repo, root) + runpod_items(root)
+             + legacy_items(root, verify) + [dataset_item(root, root.parent / "dataset", verify)])
     path = write_inventory(root, items)
     if not quiet:
         width = max(len(i.name) for i in items)
@@ -481,18 +679,37 @@ def link_dataset(repo: Path, root: Path, dataset: Path) -> int:
 
 # -------------------------------------------------------------------- sync-hf
 
-def sync_hf(repo: Path, root: Path, run_ids: list[str]) -> int:
+def sync_hf(repo: Path, root: Path, run_ids: list[str], all_runs: bool = False) -> int:
+    """Mirror runs of the results repository: cluster nodes into shift-ladder-gpu/,
+    every other run (RunPod) into runpod-gpu/, whose HF_FILES.json records the
+    files and sizes that `check` then expects."""
     from huggingface_hub import HfApi, snapshot_download
 
     results_repo = parse_env(repo / NODES / f"{node_ids(repo)[0]}.env")["RESULTS_REPO"]
-    there = {f.split("/")[0] for f in HfApi().list_repo_files(results_repo)}
-    ids = run_ids or node_ids(repo)
+    info = HfApi().model_info(results_repo, files_metadata=True)
+    files: dict[str, dict[str, int]] = {}
+    for s in info.siblings:
+        top, _, rest = s.rfilename.partition("/")
+        if rest:
+            files.setdefault(top, {})[rest] = s.size or 0
+    cluster = set(node_ids(repo)) | {SMOKE_ID}
+    ids = sorted(files) if all_runs else (run_ids or sorted(cluster))
+    mirrored = {}
     for run_id in ids:
-        if run_id not in there:
+        if run_id not in files:
             print(f"{run_id}: not in {results_repo} yet")
             continue
-        snapshot_download(results_repo, allow_patterns=[f"{run_id}/*"], local_dir=root / GPU_DIR)
-        print(f"{run_id}: synced")
+        dest = GPU_DIR if run_id in cluster else RUNPOD_DIR
+        snapshot_download(results_repo, revision=info.sha, allow_patterns=[f"{run_id}/*"], local_dir=root / dest)
+        if dest == RUNPOD_DIR:
+            mirrored[run_id] = files[run_id]
+        print(f"{run_id}: synced into {dest}/")
+    if mirrored:
+        meta = root / RUNPOD_DIR / HF_FILES
+        data = json.loads(meta.read_text()) if meta.exists() else {"runs": {}}
+        data.update(repo=results_repo, revision=info.sha, synced=dt.datetime.now().isoformat(timespec="seconds"))
+        data["runs"].update(mirrored)
+        meta.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
     return check(repo, root)
 
 
@@ -505,23 +722,35 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", type=Path, default=None,
                     help="cluster outputs folder (default: $CLUSTER_OUTPUTS or <repo>/cluster_outputs)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("check", help="compare expected with present; write INVENTORY.md")
+    p = sub.add_parser("check", help="compare expected with present; write INVENTORY.md")
+    p.add_argument("--verify", action="store_true", help="also re-hash every checksummed file")
     p = sub.add_parser("ingest", help="keep a downloaded archive in inbox/ and unpack it")
     p.add_argument("archive", type=Path)
     p = sub.add_parser("link-dataset", help="link received QE outputs into dataset/ (bring-back table)")
-    p.add_argument("--dataset", type=Path, default=None, help="default: <repo>/dataset")
-    p = sub.add_parser("sync-hf", help="mirror GPU node results from the results repository")
-    p.add_argument("run_ids", nargs="*")
+    p.add_argument("--dataset", type=Path, default=None, help="default: dataset/ next to the outputs folder")
+    p = sub.add_parser("sync-hf", help="mirror GPU runs from the results repository")
+    p.add_argument("run_ids", nargs="*", help="default: the cluster nodes")
+    p.add_argument("--all", action="store_true", help="every run in the repository (RunPod runs too)")
+    sub.add_parser("adopt-legacy", help="move the LEGACY folders in, link them back, checksum them")
+    p = sub.add_parser("index-dataset", help="write dataset.sha256 for dataset/")
+    p.add_argument("--dataset", type=Path, default=None, help="default: dataset/ next to the outputs folder")
     args = ap.parse_args(argv)
     repo = args.repo.resolve()
     root = (args.root or Path(os.environ.get("CLUSTER_OUTPUTS") or repo / "cluster_outputs")).expanduser().resolve()
+    dataset = (getattr(args, "dataset", None) or root.parent / "dataset").expanduser().resolve()
     if args.cmd == "check":
-        return check(repo, root)
+        return check(repo, root, verify=args.verify)
     if args.cmd == "ingest":
         return ingest(repo, root, args.archive)
     if args.cmd == "link-dataset":
-        return link_dataset(repo, root, (args.dataset or repo / "dataset").expanduser().resolve())
-    return sync_hf(repo, root, args.run_ids)
+        return link_dataset(repo, root, dataset)
+    if args.cmd == "adopt-legacy":
+        status = adopt_legacy(root)
+        return max(status, check(repo, root))
+    if args.cmd == "index-dataset":
+        index_dataset(root, dataset)
+        return check(repo, root)
+    return sync_hf(repo, root, args.run_ids, args.all)
 
 
 if __name__ == "__main__":
