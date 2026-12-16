@@ -147,6 +147,10 @@ def main():
             continue
         print(f"{key:32s} {r['steps']:6d} {r['T_U_over_tempw']:8.3f}±{r['T_U_over_tempw_se']:.3f}"
               f" {r['T_kinetic_printed_K']:8.1f}±{r['T_kinetic_printed_se_K']:4.1f} {r['force_sq_per_atom']:12.5f}")
+        print("::orx:: " + json.dumps({"row": "cases", "m": {
+            "case": key, "T_U_over_tempw": round(r["T_U_over_tempw"], 4),
+            "se": round(r["T_U_over_tempw_se"], 4), "predicted": r["predicted_stock_ratio"] if key.startswith("stock") else 1.0,
+            "T_kinetic_printed_K": round(r["T_kinetic_printed_K"], 1), "steps": r["steps"]}}), flush=True)
     for case, r in result["regression"].items():
         print(f"regression {case}: {r}")
     for k, v in verdict.items():
