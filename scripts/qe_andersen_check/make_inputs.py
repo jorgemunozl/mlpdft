@@ -4,7 +4,10 @@ An 8-atom cubic Si cell (LDA, Si.pz-vbc.UPF, 12 Ry, one shifted k-point)
 starts at the ideal diamond positions, so the first SCF of every run is the
 energy minimum E0. Each MD case differs from the others only in the
 integrator, the target temperature and nraise. The two "regression" cases
-use no Andersen thermostat: the patch must leave them unchanged.
+run constant-energy MD (no thermostat) from displaced positions, one per
+integrator. pw.x seeds its random numbers from the clock whenever a
+thermostat is on, so only runs without one are deterministic; these must be
+identical between the stock and patched builds.
 
 Usage: python3 make_inputs.py OUTDIR PSEUDO_DIR NSTEP MAX_SECONDS
 """
@@ -31,16 +34,19 @@ MD_CASES = {
     "vv_n1_300K": ("velocity-verlet", "andersen", 300.0, 1, None),
 }
 REGRESSION_CASES = {
-    "reg_verlet_nve": ("verlet", "not_controlled", 300.0, 1, 60),
-    "reg_vv_svr": ("velocity-verlet", "svr", 300.0, 10, 60),
+    "reg_verlet_nve": ("verlet", "not_controlled", 0.0, 1, 60),
+    "reg_vv_nve": ("velocity-verlet", "not_controlled", 0.0, 1, 60),
 }
+DISPLACED = POSITIONS.replace("Si 0.00 0.00 0.00", "Si 0.02 0.01 0.00").replace(
+    "Si 0.25 0.25 0.25", "Si 0.24 0.25 0.26")
 
 
 def pw_input(prefix, integrator, thermostat, tempw, nraise, nstep, max_seconds, pseudo_dir):
+    positions = DISPLACED if thermostat == "not_controlled" else POSITIONS
     ions = [f"  ion_dynamics = '{integrator}'"]
     if thermostat == "not_controlled":
-        # NVE started from random velocities at tempw
-        ions += ["  ion_temperature = 'initial'", f"  tempw = {tempw}"]
+        # NVE from displaced positions at rest: no random numbers are drawn
+        ions += ["  ion_temperature = 'not_controlled'"]
     else:
         ions += [f"  ion_temperature = '{thermostat}'", f"  tempw = {tempw}", f"  nraise = {nraise}"]
     return f"""&control
@@ -65,7 +71,7 @@ def pw_input(prefix, integrator, thermostat, tempw, nraise, nstep, max_seconds, 
 /
 ATOMIC_SPECIES
 Si 28.086 Si.pz-vbc.UPF
-{POSITIONS}K_POINTS automatic
+{positions}K_POINTS automatic
 1 1 1 1 1 1
 """
 

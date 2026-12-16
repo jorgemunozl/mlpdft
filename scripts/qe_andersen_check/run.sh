@@ -8,7 +8,7 @@ set -euo pipefail
 QE_COMMIT=087cb6c75f59dff01b2fd4ed984cc2624105e689   # develop, 2026-12-15
 PSEUDO_URL=https://pseudopotentials.quantum-espresso.org/upf_files/Si.pz-vbc.UPF
 PSEUDO_SHA256=${PSEUDO_SHA256:-}
-NSTEP=${NSTEP:-20000}
+NSTEP=${NSTEP:-25000}
 MD_SECONDS=${MD_SECONDS:-2700}      # pw.x max_seconds per MD run (all run at once)
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -72,7 +72,7 @@ echo "cases: $cases"
 report '{"phase":"regression","step":0}'
 n=0
 for build in stock patched; do
-  for c in reg_verlet_nve reg_vv_svr; do
+  for c in reg_verlet_nve reg_vv_nve; do
     (cd "$runs/$build" && "${mpi[@]}" -np 4 "$work/pw_$build.x" -in "../inputs/$c.in" > "$c.out" 2>&1) \
       || { echo "regression $build/$c failed:"; tail -20 "$runs/$build/$c.out"; }
     n=$((n + 1)); report "{\"step\":$n}"

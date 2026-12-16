@@ -15,7 +15,7 @@ T_conf / tempw = 1 - 1/(2 nraise)):
   stock nraise=1: 0.50 (both integrators); stock nraise=2: 0.75;
   patched: 1.00 for every case; stock at 600 K matches patched at 300 K;
   printed kinetic temperature = tempw everywhere;
-  no-Andersen regression runs: stock and patched identical.
+  no-thermostat regression runs (deterministic NVE): stock and patched identical.
 
 Usage: python3 analyse.py RUN_DIR OUT_JSON
 RUN_DIR holds {build}/{case}.out for build in stock, patched.
@@ -105,7 +105,7 @@ def main():
         for case, (tempw, nraise) in CASES.items():
             path = run_dir / build / f"{case}.out"
             result["cases"][f"{build}/{case}"] = analyse_case(path, tempw, nraise) if path.exists() else {"error": "missing"}
-    for case in ("reg_verlet_nve", "reg_vv_svr"):
+    for case in ("reg_verlet_nve", "reg_vv_nve"):
         try:
             result["regression"][case] = regression(run_dir, case)
         except FileNotFoundError as exc:
