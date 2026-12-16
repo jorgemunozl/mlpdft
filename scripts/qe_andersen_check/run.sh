@@ -61,6 +61,7 @@ mkdir -p "$work/pseudo"
 sha256sum "$work/pseudo/Si.pz-vbc.UPF"
 [[ -z "$PSEUDO_SHA256" ]] || printf '%s  %s\n' "$PSEUDO_SHA256" "$work/pseudo/Si.pz-vbc.UPF" | sha256sum --check
 
+ncpu=$(nproc)   # before OMP_NUM_THREADS=1, which nproc obeys
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 OMP_NUM_THREADS=1
 mpi=(mpirun --bind-to none --mca btl_vader_single_copy_mechanism none --oversubscribe)
 runs="$work/runs/$run_id"
@@ -79,24 +80,31 @@ for build in stock patched; do
   done
 done
 
-md_cases=(verlet_n1_300K verlet_n1_600K verlet_n2_300K vv_n1_300K)
-per_run=$(( $(nproc) / (2 * ${#md_cases[@]}) ))
-(( per_run >= 1 )) || per_run=1
-echo "MD: ${#md_cases[@]} cases x 2 builds, $per_run MPI ranks each, nstep $NSTEP, max_seconds $MD_SECONDS"
+# Replicas: REPLICAS independent copies each of the patched nraise=1 runs at
+# 300 K, one MPI rank each. pw.x seeds randy from the clock, so launches are
+# staggered and the analysis checks that no two replicas share a trajectory.
+REPLICAS=${REPLICAS:-8}
+md_runs=()
+for r in $(seq 1 "$REPLICAS"); do
+  for base in vv_n1_300K verlet_n1_300K; do
+    sed "s/${base}/${base}_r${r}/g" "$runs/inputs/${base}.in" > "$runs/inputs/${base}_r${r}.in"
+    md_runs+=("${base}_r${r}")
+  done
+done
+echo "MD: ${#md_runs[@]} patched runs on $ncpu vCPUs, 1 MPI rank each, nstep $NSTEP, max_seconds $MD_SECONDS"
 report '{"phase":"md","step":0}'
 pids=()
-for build in stock patched; do
-  for c in "${md_cases[@]}"; do
-    (cd "$runs/$build" && "${mpi[@]}" -np "$per_run" "$work/pw_$build.x" -in "../inputs/$c.in" > "$c.out" 2>&1) &
-    pids+=($!)
-  done
+for c in "${md_runs[@]}"; do
+  (cd "$runs/patched" && "${mpi[@]}" -np 1 "$work/pw_patched.x" -in "../inputs/$c.in" > "$c.out" 2>&1) &
+  pids+=($!)
+  sleep 1.37
 done
 start=$SECONDS
 while true; do
   alive=0
   for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=$((alive + 1)); done
-  done_steps=$(grep -c '^!' "$runs/stock/verlet_n1_300K.out" 2>/dev/null || true)
-  report "{\"step\":$(( (SECONDS - start) / 60 )),\"m\":{\"steps_stock_verlet_n1\":${done_steps:-0},\"running\":$alive}}"
+  done_steps=$(grep -c '^!' "$runs/patched/vv_n1_300K_r1.out" 2>/dev/null || true)
+  report "{\"step\":$(( (SECONDS - start) / 60 )),\"m\":{\"steps_patched_vv_r1\":${done_steps:-0},\"running\":$alive}}"
   (( alive == 0 )) && break
   sleep 60
 done
@@ -106,6 +114,6 @@ echo "MD runs finished, $fail with a non-zero exit (max_seconds stops exit 0)"
 for f in "$runs"/*/*.out; do printf '%s: %s SCF, last: %s\n' "$f" "$(grep -c '^!' "$f")" "$(grep -E 'JOB DONE|Maximum CPU time exceeded|Error' "$f" | tail -1)"; done
 
 report '{"phase":"analyse"}'
-python3 "$here/analyse.py" "$runs" "$out/andersen_check.json"
+python3 "$here/analyse_replicas.py" "$runs/patched" "$REPLICAS" "$out/andersen_replicas.json"
 tar -czf "$out/pw_outputs.tar.gz" -C "$runs" inputs stock patched
 echo "Outputs: $out"
