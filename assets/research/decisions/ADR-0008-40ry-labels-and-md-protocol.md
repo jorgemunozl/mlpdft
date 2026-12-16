@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-11-21
-revised: 2026-12-15
+revised: 2026-12-16
 phase: 2
 owner: jorge
 supersedes: —
@@ -68,6 +68,35 @@ superseded_by: —
 > (s101, s103, s104) average 303.9 K over the analysed steps and the test runs
 > (s105–s107) 293.6 K. Every in-distribution calibration result reports that
 > 10 K gap next to the calibration-to-test ratio of the DFT force RMS.
+
+> **Note 2026-12-16: the Andersen runs sample a 150 K configuration
+> ensemble.** Building the replica sets showed that their DFT forces are
+> larger than the training run's: force RMS 0.345 eV/Å (calibration 0.347,
+> test 0.343) against 0.236 eV/Å on `test_timeblock`, and energy 19 meV/atom
+> higher. The training pool is flat over time (0.223–0.241 eV/Å per
+> 3,000-step block), so the run is not still relaxing. The Andersen pilot
+> with `nraise = 100` (s102) gives 0.355 eV/Å, like the SVR runs.
+>
+> Cause, from QE 7.4 `PW/src/dynamics_module.f90`. After the first step each
+> `verlet` call restarts from the `md` file (`vel_defined = .FALSE.`). The
+> thermostat then sets `tau_old = tau - vel*dt` from the redrawn velocities,
+> and the step is `tau_new = 2*tau - tau_old + acc*dt**2`, that is
+> x' = x + v dt + a dt². When every atom is redrawn at every step
+> (`nraise = 1`), this is an overdamped Langevin step whose force term is
+> twice the one that matches the velocity noise. Its stationary distribution
+> is canonical at T/2 = 150 K, while the printed (kinetic) temperature stays
+> at 300 K (training run: 300.9 ± 30.7 K). The harmonic estimate agrees: a
+> 150 K drop predicts 19.4 meV/atom of potential energy and a force ratio of
+> 0.71; measured 19 meV/atom and 0.68. SVR rescales the existing velocity,
+> so it samples 300 K.
+>
+> Every older run in the dataset uses Andersen with `nraise = 1`: the training
+> run `LIF64_KJPAW_FINAL`, F-doped Li, Li metal, the interface, LiBF4 and
+> BLi3. The NPH run has no thermostat and a kinetic temperature near 160 K.
+> The training pool and every shift set therefore share a configuration
+> temperature near 150 K. The 300 K replicas are a thermal shift from it, not
+> in-distribution data. Nothing has been calibrated or tested on them. The
+> choice of in-distribution data is open and goes to the owner.
 
 # ADR-0008: 40 Ry labels only, and an MD protocol that decorrelates
 
