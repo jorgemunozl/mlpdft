@@ -367,3 +367,49 @@ def energy_summary(err: np.ndarray, sigma: np.ndarray | None = None) -> dict:
         out["energy_rms_sigma"] = float(np.sqrt(np.mean(s ** 2)))
         out["energy_spearman"] = spearman(np.abs(centred), s)
     return out
+
+
+def integrated_time(x: np.ndarray, c: float = 5.0) -> float:
+    """Integrated autocorrelation time of an evenly spaced series, in samples.
+
+    tau_int(W) = 1/2 + sum_{k=1..W} rho(k), at Sokal's automatic window: the
+    smallest W >= c tau_int(W). rho is the normalised autocovariance with the
+    1/N estimator, whose sum over every lag is -1/2, so a window always exists
+    below N. NaN for a constant series. White noise gives 1/2.
+    """
+    x = np.asarray(x, dtype=float)
+    n = len(x)
+    x = x - x.mean() if n else x
+    if n < 2 or np.ptp(x) == 0:
+        return float("nan")
+    length = 1 << (2 * n - 1).bit_length()  # zero padding: no circular wrap
+    fft = np.fft.rfft(x, n=length)
+    acov = np.fft.irfft(fft * fft.conj(), n=length)[:n]
+    tau = 0.5 + np.cumsum(acov[1:] / acov[0])  # tau[i] is tau_int(W = i + 1)
+    inside = np.arange(1, n) >= c * tau
+    return float(tau[np.argmax(inside)] if inside.any() else tau[-1])
+
+
+def effective_frames(x: np.ndarray) -> float:
+    """Effective number of independent samples, N / (2 tau_int), limited to [1, N].
+
+    An upper bound for a series that drifts or is dominated by one oscillation
+    (``assets/research/methods/autocorrelation.md``).
+    """
+    tau = integrated_time(x)
+    n = len(x)
+    if np.isnan(tau):
+        return float("nan")
+    return float(n if tau <= 0.5 else max(1.0, n / (2 * tau)))
+
+
+def error_spread(frame_rmse: np.ndarray) -> dict:
+    """Relative spread of the per-frame force RMSE: what a ranking of the frames has to work with.
+
+    ``err_cv`` is the sample standard deviation over the mean, ``err_iqr_ratio``
+    the interquartile range over the median.
+    """
+    x = np.asarray(frame_rmse, dtype=float)
+    q1, q2, q3 = np.percentile(x, [25, 50, 75])
+    return {"err_cv": float(x.std(ddof=1) / x.mean()) if len(x) > 1 else float("nan"),
+            "err_iqr_ratio": float((q3 - q1) / q2)}

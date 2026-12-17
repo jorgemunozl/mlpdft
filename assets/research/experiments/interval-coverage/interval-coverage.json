@@ -1,0 +1,382 @@
+{
+  "script": "src/mlpdft/utils/simulate_interval_coverage.py",
+  "draws": 5000,
+  "rng_seed": 1,
+  "nominal": 0.95,
+  "power": 0.8,
+  "chosen": "2-way conservative",
+  "designs": {
+    "3x3": {
+      "units": 3,
+      "seed_sets": 3,
+      "scenarios": {
+        "replica-dominated": {
+          "sd_replica": 1,
+          "sd_seed": 0.2,
+          "sd_cell": 0.3,
+          "student_t3": false,
+          "cell_sd": 1.063014581273465,
+          "methods": {
+            "2-way Satterthwaite": {
+              "coverage": 0.9708,
+              "median_half_width": 2.0520724943313025
+            },
+            "2-way conservative": {
+              "coverage": 0.948,
+              "median_half_width": 1.9181000946965776
+            },
+            "t, 9 cells": {
+              "coverage": 0.6838,
+              "median_half_width": 0.6099578595733043
+            },
+            "t, replica means": {
+              "coverage": 0.9486,
+              "median_half_width": 2.080907325520381
+            },
+            "t, seed means": {
+              "coverage": 0.618,
+              "median_half_width": 0.5357482986188563
+            },
+            "boot, 3 replicas": {
+              "coverage": 0.663,
+              "median_half_width": 0.6196105294735058
+            }
+          },
+          "chosen_half_width_in_cell_sd": 1.8043967867296244,
+          "detectable_80_in_cell_sd": 3.006100740023451,
+          "detectable_80_holm_first_in_cell_sd": 8.047096476572193
+        },
+        "seed-dominated": {
+          "sd_replica": 0.2,
+          "sd_seed": 1,
+          "sd_cell": 0.3,
+          "student_t3": false,
+          "cell_sd": 1.063014581273465,
+          "methods": {
+            "2-way Satterthwaite": {
+              "coverage": 0.97,
+              "median_half_width": 2.084694901724709
+            },
+            "2-way conservative": {
+              "coverage": 0.9472,
+              "median_half_width": 1.9314714965334603
+            },
+            "t, 9 cells": {
+              "coverage": 0.6832,
+              "median_half_width": 0.6128905658532608
+            },
+            "t, replica means": {
+              "coverage": 0.6202,
+              "median_half_width": 0.556533409887491
+            },
+            "t, seed means": {
+              "coverage": 0.9512,
+              "median_half_width": 2.094188498480631
+            },
+            "boot, 3 replicas": {
+              "coverage": 0.261,
+              "median_half_width": 0.18662799263161559
+            }
+          },
+          "chosen_half_width_in_cell_sd": 1.8169755434771229,
+          "detectable_80_in_cell_sd": 2.970685497376615,
+          "detectable_80_holm_first_in_cell_sd": 7.9286987346341355
+        },
+        "both": {
+          "sd_replica": 1,
+          "sd_seed": 1,
+          "sd_cell": 0.3,
+          "student_t3": false,
+          "cell_sd": 1.445683229480096,
+          "methods": {
+            "2-way Satterthwaite": {
+              "coverage": 0.975,
+              "median_half_width": 2.4429418947347012
+            },
+            "2-way conservative": {
+              "coverage": 0.9694,
+              "median_half_width": 2.402075591620647
+            },
+            "t, 9 cells": {
+              "coverage": 0.7064,
+              "median_half_width": 0.8884218058674815
+            },
+            "t, replica means": {
+              "coverage": 0.9096,
+              "median_half_width": 2.097106489169607
+            },
+            "t, seed means": {
+              "coverage": 0.916,
+              "median_half_width": 2.1055722630027347
+            },
+            "boot, 3 replicas": {
+              "coverage": 0.6408,
+              "median_half_width": 0.8037192392260923
+            }
+          },
+          "chosen_half_width_in_cell_sd": 1.6615504300236599,
+          "detectable_80_in_cell_sd": 2.4502553009277652,
+          "detectable_80_holm_first_in_cell_sd": 5.301241828078846
+        },
+        "cell noise": {
+          "sd_replica": 0.3,
+          "sd_seed": 0.3,
+          "sd_cell": 1,
+          "student_t3": false,
+          "cell_sd": 1.0862780491200215,
+          "methods": {
+            "2-way Satterthwaite": {
+              "coverage": 0.9982,
+              "median_half_width": 2.526316503210113
+            },
+            "2-way conservative": {
+              "coverage": 0.9878,
+              "median_half_width": 1.5345217406615452
+            },
+            "t, 9 cells": {
+              "coverage": 0.9202,
+              "median_half_width": 0.7807032669598972
+            },
+            "t, replica means": {
+              "coverage": 0.9422,
+              "median_half_width": 1.339924981731857
+            },
+            "t, seed means": {
+              "coverage": 0.9358,
+              "median_half_width": 1.3161751376991995
+            },
+            "boot, 3 replicas": {
+              "coverage": 0.7234,
+              "median_half_width": 0.5151570073549748
+            }
+          },
+          "chosen_half_width_in_cell_sd": 1.4126417650661722,
+          "detectable_80_in_cell_sd": 2.0421938565996736,
+          "detectable_80_holm_first_in_cell_sd": 4.485719044191189
+        },
+        "both, t3 tails": {
+          "sd_replica": 1,
+          "sd_seed": 1,
+          "sd_cell": 0.5,
+          "student_t3": true,
+          "cell_sd": 1.5,
+          "methods": {
+            "2-way Satterthwaite": {
+              "coverage": 0.9894,
+              "median_half_width": 2.221718150599383
+            },
+            "2-way conservative": {
+              "coverage": 0.9758,
+              "median_half_width": 2.004903129344868
+            },
+            "t, 9 cells": {
+              "coverage": 0.7256,
+              "median_half_width": 0.7630450269960792
+            },
+            "t, replica means": {
+              "coverage": 0.9008,
+              "median_half_width": 1.6284743354235116
+            },
+            "t, seed means": {
+              "coverage": 0.8946,
+              "median_half_width": 1.63371605379203
+            },
+            "boot, 3 replicas": {
+              "coverage": 0.5604,
+              "median_half_width": 0.5516451964458267
+            }
+          },
+          "chosen_half_width_in_cell_sd": 1.336602086229912,
+          "detectable_80_in_cell_sd": 2.1786179915915524,
+          "detectable_80_holm_first_in_cell_sd": 5.071155737421483
+        }
+      }
+    },
+    "6x3": {
+      "units": 6,
+      "seed_sets": 3,
+      "scenarios": {
+        "replica-dominated": {
+          "sd_replica": 1,
+          "sd_seed": 0.2,
+          "sd_cell": 0.3,
+          "student_t3": false,
+          "cell_sd": 1.063014581273465,
+          "methods": {
+            "2-way Satterthwaite": {
+              "coverage": 0.9562,
+              "median_half_width": 1.0101584959192516
+            },
+            "2-way conservative": {
+              "coverage": 0.9542,
+              "median_half_width": 1.007118242214228
+            },
+            "t, 18 cells": {
+              "coverage": 0.706,
+              "median_half_width": 0.46597478709732976
+            },
+            "t, replica means": {
+              "coverage": 0.9448,
+              "median_half_width": 0.9882426090975558
+            },
+            "t, seed means": {
+              "coverage": 0.6988,
+              "median_half_width": 0.4952480656811542
+            },
+            "boot, 6 replicas": {
+              "coverage": 0.8326,
+              "median_half_width": 0.657929880071742
+            }
+          },
+          "chosen_half_width_in_cell_sd": 0.9474171473807305,
+          "detectable_80_in_cell_sd": 1.401925803963774,
+          "detectable_80_holm_first_in_cell_sd": 2.20357500375005
+        },
+        "seed-dominated": {
+          "sd_replica": 0.2,
+          "sd_seed": 1,
+          "sd_cell": 0.3,
+          "student_t3": false,
+          "cell_sd": 1.063014581273465,
+          "methods": {
+            "2-way Satterthwaite": {
+              "coverage": 0.9498,
+              "median_half_width": 2.0319957101664197
+            },
+            "2-way conservative": {
+              "coverage": 0.9372,
+              "median_half_width": 1.9831519754065985
+            },
+            "t, 18 cells": {
+              "coverage": 0.513,
+              "median_half_width": 0.39274191531914143
+            },
+            "t, replica means": {
+              "coverage": 0.3522,
+              "median_half_width": 0.25992700784509526
+            },
+            "t, seed means": {
+              "coverage": 0.9542,
+              "median_half_width": 2.1089024952167326
+            },
+            "boot, 6 replicas": {
+              "coverage": 0.2502,
+              "median_half_width": 0.1798583317724568
+            }
+          },
+          "chosen_half_width_in_cell_sd": 1.8655924484411415,
+          "detectable_80_in_cell_sd": 3.007408677617165,
+          "detectable_80_holm_first_in_cell_sd": 8.169273666151762
+        },
+        "both": {
+          "sd_replica": 1,
+          "sd_seed": 1,
+          "sd_cell": 0.3,
+          "student_t3": false,
+          "cell_sd": 1.445683229480096,
+          "methods": {
+            "2-way Satterthwaite": {
+              "coverage": 0.9532,
+              "median_half_width": 1.7294069015207354
+            },
+            "2-way conservative": {
+              "coverage": 0.9528,
+              "median_half_width": 1.7249617941334328
+            },
+            "t, 18 cells": {
+              "coverage": 0.6084,
+              "median_half_width": 0.6070660159441068
+            },
+            "t, replica means": {
+              "coverage": 0.8116,
+              "median_half_width": 0.9996052348237828
+            },
+            "t, seed means": {
+              "coverage": 0.9306,
+              "median_half_width": 2.059930869141564
+            },
+            "boot, 6 replicas": {
+              "coverage": 0.6492,
+              "median_half_width": 0.6746854017516386
+            }
+          },
+          "chosen_half_width_in_cell_sd": 1.1931810226184696,
+          "detectable_80_in_cell_sd": 1.9726816771188322,
+          "detectable_80_holm_first_in_cell_sd": 3.8988937609794965
+        },
+        "cell noise": {
+          "sd_replica": 0.3,
+          "sd_seed": 0.3,
+          "sd_cell": 1,
+          "student_t3": false,
+          "cell_sd": 1.0862780491200215,
+          "methods": {
+            "2-way Satterthwaite": {
+              "coverage": 0.9928,
+              "median_half_width": 1.2319614764282796
+            },
+            "2-way conservative": {
+              "coverage": 0.9792,
+              "median_half_width": 0.9395683241249706
+            },
+            "t, 18 cells": {
+              "coverage": 0.8858,
+              "median_half_width": 0.5217190605940516
+            },
+            "t, replica means": {
+              "coverage": 0.9134,
+              "median_half_width": 0.6386136402723905
+            },
+            "t, seed means": {
+              "coverage": 0.9482,
+              "median_half_width": 1.0454508698616252
+            },
+            "boot, 6 replicas": {
+              "coverage": 0.783,
+              "median_half_width": 0.4275647116205467
+            }
+          },
+          "chosen_half_width_in_cell_sd": 0.8649427509707129,
+          "detectable_80_in_cell_sd": 1.307691619372014,
+          "detectable_80_holm_first_in_cell_sd": 2.3921503404935565
+        },
+        "both, t3 tails": {
+          "sd_replica": 1,
+          "sd_seed": 1,
+          "sd_cell": 0.5,
+          "student_t3": true,
+          "cell_sd": 1.5,
+          "methods": {
+            "2-way Satterthwaite": {
+              "coverage": 0.9652,
+              "median_half_width": 1.479908517350279
+            },
+            "2-way conservative": {
+              "coverage": 0.962,
+              "median_half_width": 1.4459432456300625
+            },
+            "t, 18 cells": {
+              "coverage": 0.6174,
+              "median_half_width": 0.530354599163016
+            },
+            "t, replica means": {
+              "coverage": 0.79,
+              "median_half_width": 0.8027548076684747
+            },
+            "t, seed means": {
+              "coverage": 0.9238,
+              "median_half_width": 1.5755983381104532
+            },
+            "boot, 6 replicas": {
+              "coverage": 0.6174,
+              "median_half_width": 0.544862334432369
+            }
+          },
+          "chosen_half_width_in_cell_sd": 0.963962163753375,
+          "detectable_80_in_cell_sd": 1.6596851661858156,
+          "detectable_80_holm_first_in_cell_sd": 3.340746577349164
+        }
+      }
+    }
+  }
+}

@@ -168,5 +168,44 @@ class RiskEnergyTrendTests(unittest.TestCase):
         self.assertGreater(out["energy_spearman"], 0.3)
         self.assertNotIn("energy_spearman", m.energy_summary(err))
 
+
+class FrameDiagnosticsTests(unittest.TestCase):
+    def test_white_noise_frames_are_all_effective(self):
+        rng = np.random.default_rng(0)
+        values = [m.effective_frames(rng.standard_normal(2000)) for _ in range(40)]
+        self.assertGreater(np.mean(values), 0.95 * 2000)
+        self.assertLessEqual(max(values), 2000)
+
+    def test_ar1_matches_theory(self):
+        rng = np.random.default_rng(1)
+        for phi in (0.5, 0.8, 0.9):
+            values = []
+            for _ in range(40):
+                x = np.zeros(4000)
+                noise = rng.standard_normal(4000)
+                for i in range(1, 4000):
+                    x[i] = phi * x[i - 1] + noise[i]
+                values.append(m.effective_frames(x))
+            theory = 4000 * (1 - phi) / (1 + phi)
+            self.assertLess(abs(np.mean(values) / theory - 1), 0.1, phi)
+
+    def test_window_is_the_smallest_that_covers_five_times(self):
+        rng = np.random.default_rng(2)
+        x = np.cumsum(rng.standard_normal(60))
+        y = x - x.mean()
+        rho = [np.sum(y[:60 - k] * y[k:]) / np.sum(y * y) for k in range(60)]
+        taus = [0.5 + sum(rho[1:w + 1]) for w in range(1, 60)]
+        want = next(tau for w, tau in enumerate(taus, 1) if w >= 5 * tau)
+        self.assertAlmostEqual(m.integrated_time(x), want)
+        self.assertGreaterEqual(m.effective_frames(np.arange(50.0)), 1)
+        self.assertEqual(m.effective_frames((-1.0) ** np.arange(50)), 50)  # anticorrelated: capped at N
+        self.assertTrue(np.isnan(m.effective_frames(np.ones(50))))
+
+    def test_error_spread(self):
+        got = m.error_spread(np.array([1.0, 2.0, 3.0, 4.0, 5.0]))
+        self.assertAlmostEqual(got["err_cv"], np.sqrt(2.5) / 3)
+        self.assertAlmostEqual(got["err_iqr_ratio"], 2 / 3)
+
+
 if __name__ == "__main__":
     unittest.main()

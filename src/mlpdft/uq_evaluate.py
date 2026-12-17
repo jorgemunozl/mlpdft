@@ -261,6 +261,22 @@ def variant_name(arm: str, k: int) -> str:
     return f"{arm}@k{k}"
 
 
+def member_subsets(n_members: int, k: int) -> list[tuple[int, ...]]:
+    """Every k-member subset, in the order of the reports' ``subsets`` and ``alpha_subsets``."""
+    return list(itertools.combinations(range(n_members), k))
+
+
+def subset_prediction(members: np.ndarray, combo: tuple[int, ...],
+                      ref: np.ndarray | float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """Error of the mean of the chosen members, and their sample standard deviation (ddof = 1).
+
+    ``members`` holds forces (M, atoms, 3) with ``ref`` the reference forces, or
+    the saved ``member_err`` (forces minus reference, float32) with no ``ref``.
+    """
+    chosen = members[list(combo)].astype(float)
+    return chosen.mean(axis=0) - ref, chosen.std(axis=0, ddof=1)
+
+
 def is_first_member_control(arm: dict) -> bool:
     """A committee arm trained with ``--first-member-only``: one member, scored for accuracy."""
     return bool(arm.get("first_member_only")) and len(arm.get("members", [])) == 1
@@ -419,18 +435,14 @@ def subset_variants(arm_name: str, arm: dict, member_data: dict, *, calibration:
     names = [m.get("name", str(i)) for i, m in enumerate(arm.get("members", []))]
     if len(names) != n_members:
         names = [str(i) for i in range(n_members)]
-    plans = {variant_name(arm_name, k): list(itertools.combinations(range(n_members), k))
-             for k in subset_sizes(n_members)}
+    plans = {variant_name(arm_name, k): member_subsets(n_members, k) for k in subset_sizes(n_members)}
     if not plans:
         return {}
 
-    def pred(d: dict, combo: tuple) -> tuple[np.ndarray, np.ndarray]:
-        chosen = d["members"][list(combo)]
-        return chosen.mean(axis=0) - d["ref"], chosen.std(axis=0, ddof=1)
-
     reports, tasks, preds = {}, {}, {}
     for variant, combos in plans.items():
-        preds[variant] = {name: [pred(d, c) for c in combos] for name, d in member_data.items()}
+        preds[variant] = {name: [subset_prediction(d["members"], c, d["ref"]) for c in combos]
+                          for name, d in member_data.items()}
         alphas = qs = [None] * len(combos)
         if calibration in member_data:
             alphas = [uq_metrics.nll_scale(e, s) for e, s in preds[variant][calibration]]

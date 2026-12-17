@@ -305,6 +305,27 @@ class ShallowWarmupTest(unittest.TestCase):
 
 
 class InferenceIgnoresVariantsTest(unittest.TestCase):
+    def test_inference_rebuilds_the_evaluator_s_subsets(self):
+        """On one trajectory a cell is the whole set, so both modules must give the same numbers."""
+        arms = {name: {"kind": "ensemble", "members": [
+            {"name": f"{name}_{i}", "model_path": "x", "head": None} for i in range(n)]}
+            for name, n in (("committee", 5), ("mhc", 4))}
+        with tempfile.TemporaryDirectory() as tmp:
+            evaluated = run_fixture(Path(tmp), arms)
+            roles, data = uq_inference.load_runs([Path(tmp) / "run"])
+            report = uq_inference.infer(roles, data, reference="committee")
+        rows = report["sets"]["test_timeblock"]["arms"]
+        self.assertEqual(sorted(rows), sorted(evaluated["arms"]))
+        for arm, row in rows.items():
+            point = evaluated["arms"][arm]["sets"]["test_timeblock"]["point"]
+            for ours, theirs in (("rho_frame", "spearman_frame"), ("rho_atom", "spearman_atom"),
+                                 ("miscal_cal", "miscal_area_cal"), ("nll_cal", "nll_cal"),
+                                 ("conformal_coverage", "conformal_coverage_90")):
+                if ours == "nll_cal" and arm.endswith("@k2"):
+                    continue  # set by near-ties of two members, which float32 member_err does not resolve
+                self.assertTrue(math.isclose(row[ours]["mean"], point[theirs], rel_tol=1e-5), f"{arm} {ours}")
+            self.assertTrue(math.isclose(row["force_rmse"], point["force_rmse"], rel_tol=1e-5), arm)
+
     def test_variant_in_one_run_only_does_not_break_pooling(self):
         from test_uq_inference import write_runs
 
