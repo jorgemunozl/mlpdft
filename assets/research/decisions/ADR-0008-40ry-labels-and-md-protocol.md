@@ -47,12 +47,13 @@ superseded_by: —
 >   after training. MACE 0.3.15 offers the same procedure for fine-tuning
 >   (`E0s: estimated`, a least-squares fit of the foundation model's error on
 >   the training data).
-> - **Proposed, for the owner to confirm:** train the committee and the snapshots
->   of all 12 nodes with `--reference-energy-shift -3.08096`. The GPU hold stays
->   until then.
+> - **Decided by the owner, 2026-12-17:** all 12 node files and the smoke check
+>   carry `--reference-energy-shift -3.08096`, one value for every label count,
+>   seed and arm. `L1000-s1` runs first, on a rented A40; its member 123 repeats
+>   this test.
 
 > **Note 2026-12-17: the isolated-atom reference energies do not belong to the
-> 40 Ry labels.** Open; the owner decides.
+> 40 Ry labels.** Settled by the result note above.
 > - Every training run uses `ENERGY_OFFSET` (`src/mlpdft/constants.py`): Li
 >   −15.11995216 Ry, F −58.46236447 Ry. Their input files,
 >   `assets/quantum_expresso/in/Li_isolated.in` and `F_isolated.in`, ask for a

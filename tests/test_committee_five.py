@@ -169,6 +169,14 @@ class NodeFileTests(unittest.TestCase):
         for key in ("LABELS", "EXTRA_ARGS", "EVAL_ARGS", "DATA_REPO", "DATA_REVISION"):
             self.assertEqual(s1[key], s2[key], key)
 
+    def test_every_cluster_job_carries_the_same_reference_energy_shift(self):
+        """ADR-0008, result note 2026-12-17: the unshifted references damage the forces under shift."""
+        files = [*NODES.glob("*.env"), ROOT / "configs" / "shift_ladder" / "smoke_cluster.env"]
+        for path in files:
+            with self.subTest(file=path.name):
+                values = re.findall(r"(?:^|\s)--reference-energy-shift\s+(\S+)", source_env(path)["EXTRA_ARGS"])
+                self.assertEqual(values, ["-3.08096"])
+
     def test_cluster_smoke_trains_a_five_member_committee(self):
         env = source_env(ROOT / "configs" / "shift_ladder" / "smoke_cluster.env")
         self.assertEqual([int(s) for s in env["SEEDS"].split(",")], SEED_SETS[1])
