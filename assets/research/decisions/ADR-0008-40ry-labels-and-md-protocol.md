@@ -8,6 +8,28 @@ supersedes: —
 superseded_by: —
 ---
 
+> **Note 2026-12-17: the isolated-atom reference energies do not belong to the
+> 40 Ry labels.** Open; the owner decides.
+> - Every training run uses `ENERGY_OFFSET` (`src/mlpdft/constants.py`): Li
+>   −15.11995216 Ry, F −58.46236447 Ry. Their input files,
+>   `assets/quantum_expresso/in/Li_isolated.in` and `F_isolated.in`, ask for a
+>   20 Ry cutoff. The outputs are not in the repository.
+> - Check against the labels: Li metal lies 1.07 eV/atom *above* this isolated
+>   Li atom, which is impossible for a bound metal (its cohesive energy is
+>   about 1.6 eV/atom). The foundation model starts 3.08 eV/atom off on
+>   bulk LiF (log of `baseline-1000-s1`).
+> - Forces do not depend on the references. But a full fine-tune has to absorb
+>   the offset before it can fit the energy, through weights that the forces
+>   share. In the pipeline check every fine-tuned model has a larger force RMSE
+>   than the untuned one on F-doped Li, Li metal and the film. Whether the
+>   offset causes part of that is not tested.
+> - Proposed test: retrain one committee member (seed 123, 1,000 labels, 51
+>   epochs) with both references shifted by the constant that removes the
+>   initial offset on the training pool, and compare its forces on every set.
+>   Final values need two single-atom calculations at 40/320 Ry.
+> - Until this is settled, the GPU nodes should not start: if the references
+>   change, every full fine-tune is repeated. The DFT jobs are not affected.
+
 > **Revised 2026-11-21**, the same day and before any job ran. At the owner's
 > request, new jobs use the repository's pseudopotential files rather than
 > the cluster copies. A preflight reproduction check replaces the earlier

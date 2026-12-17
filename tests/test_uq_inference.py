@@ -164,6 +164,21 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(shift["units"], 1)
         self.assertTrue(shift["arms"]["committee@k4"]["rho_frame"]["conditional"])
 
+    def test_time_blocks_are_never_shorter_than_asked(self):
+        fdoped = np.arange(500, 8701, 20)  # 411 frames: 8 full blocks of 1,000 steps and 220 left over
+        blocks = ui.time_blocks(fdoped, 1000)
+        counts = np.bincount(blocks)
+        self.assertEqual(counts.tolist(), [50] * 7 + [61])
+        self.assertEqual(ui.time_blocks(np.arange(15980, 18971, 10), 1000).tolist(), [0] * 100 + [1] * 100 + [2] * 100)
+        self.assertEqual(set(ui.time_blocks(np.arange(0, 500, 10), 1000)), {0})
+
+    def test_the_drifting_film_gets_no_time_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roles, data = ui.load_runs(write_runs(Path(tmp)))
+            with self.assertRaisesRegex(ValueError, "drifts"):
+                ui.infer(roles, data, {"shift_interface": 200})
+
+
 
 
 class MatchedReferenceTests(unittest.TestCase):

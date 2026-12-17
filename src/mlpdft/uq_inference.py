@@ -38,6 +38,10 @@ mhc and shallow-nll have four. ``--reference committee`` uses the full
 committee, whatever its size, as a pipeline check: no verdict is given, and
 none is given either while the ID test replicas are missing (rule 10).
 
+Give no block length for ``shift_interface``: the film relaxes during the whole
+run, so its time blocks are not repeated samples (ADR-0009, note of 2026-12-17)
+and its interval covers the seed sets only. ``infer`` refuses one.
+
 Usage
 -----
     python -m mlpdft.uq_inference --runs seed1/ seed2/ seed3/ --out inference.json \
@@ -72,6 +76,7 @@ ACCURACY_MARGIN = 1.25
 CONFORMAL_TARGET = 0.9
 CONFORMAL_BAND = (0.85, 0.95)
 MIN_UNITS = 3
+DRIFTING_SETS = {"shift_interface"}
 
 
 # --------------------------------------------------------------------------- intervals
@@ -248,14 +253,25 @@ def check_family(data: dict, primary: bool) -> None:
                          + f". Pass --reference {COMMITTEE} for a pipeline check without verdicts.")
 
 
+def time_blocks(scf_step: np.ndarray, block_steps: int) -> np.ndarray:
+    """Block number of each frame, counted from the first frame; no block is shorter than ``block_steps``.
+
+    ADR-0009 asks for blocks of at least the force-envelope lag, so the steps
+    left over after the last full block join it.
+    """
+    step = np.asarray(scf_step) - np.min(scf_step)
+    distinct = np.unique(step)
+    span = distinct[-1] + (np.diff(distinct).min() if len(distinct) > 1 else 0)
+    return np.minimum(step // block_steps, max(span // block_steps - 1, 0)).astype(int)
+
+
 def data_units(d: dict, block_steps: int | None) -> np.ndarray:
     """Per-frame data-unit labels: replicas if the set has several runs, else time blocks."""
     runs = d["run"].astype(str)
     if len(set(runs)) > 1:
         return np.unique(runs, return_inverse=True)[1]
     if block_steps:
-        blocks = np.asarray(d["scf_step"]) // block_steps
-        return np.unique(blocks, return_inverse=True)[1]
+        return time_blocks(d["scf_step"], block_steps)
     return np.zeros(len(runs), dtype=int)
 
 
@@ -408,6 +424,9 @@ def infer(roles: dict, data: dict, block_steps: dict[str, int] | None = None, *,
     if COMMITTEE not in data:
         raise ValueError(f"reference arm {COMMITTEE!r} is missing")
     block_steps = block_steps or {}
+    if DRIFTING_SETS & set(block_steps):
+        raise ValueError(f"{sorted(DRIFTING_SETS & set(block_steps))} drifts: its time blocks are not data units "
+                         "(ADR-0009, note of 2026-12-17)")
     cal = next((n for n, r in roles.items() if r == "calibration"), None)
     id_test = next((n for n, r in roles.items() if r == "test"), None)
     has_test, note = id_test is not None, "replica test set"

@@ -9,6 +9,43 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Revised 2026-12-17 (implementation choices and descriptive additions from
+> the manuscript review).** Made before any number on a replica exists. No rule, metric, threshold
+> or primary comparison changes.
+> - **Reference.** `committee@k4` is the reference of every comparison, also
+>   in accuracy and cost, not only in the primary family. Its force RMSE is the
+>   mean over the five 4-of-5 subsets. Its cost is the GPU-hours of four of the
+>   five members.
+> - **Ranking diagnostics**, reported beside every ρ and used in no verdict:
+>   the coefficient of variation of the per-frame force RMSE (`err_cv`) and the
+>   effective number of frames N/(2τ) (`n_eff`). A low ρ on a set whose error
+>   hardly varies is reported as uninformative. In the pipeline check most sets
+>   hold 4 to 16 effective frames, and the committee's error on the film varies
+>   by 0.5 %.
+> - **Order of the shift sets.** "Larger shift" means a larger measured
+>   distance to the training pool in SOAP space (mlpdft-paper
+>   `figs/fig_distance.py`), not the order of ADR-0007. Median per frame:
+>   pool 0.0055, time block 0.0056, thermal 0.010, state 0.013, film 0.52,
+>   F-doped Li 0.98, Li metal 0.99. So there are two near sets and three far ones, and the
+>   film is nearer than both Li sets. The order is the same for two other
+>   descriptor settings and for the whole pool.
+> - **Time blocks** start at the first frame of a set and none is shorter than
+>   the block length; the rest of the run joins the last one. They used to be
+>   cut at multiples of the block length, which left short blocks at both ends.
+> - **Film.** Its energy falls during the whole run, so time blocks are not
+>   repeated samples. It gets the interval over seed sets only.
+> - **AUROC on the thermal set** keeps the cells of rule 5 (3 test replicas ×
+>   3 seed sets). A version with one cell per thermal replica (6 × 3) is
+>   reported without a verdict.
+> - **Calibration** gets no verdict on a shift set, as rule 4 says; the code
+>   now enforces it.
+> - **Resolution of the design.** With 3 × 3 cells the interval excludes zero
+>   in 80 % of the draws only for a true difference of 2.0 to 3.0 standard
+>   deviations of one cell (4.5 to 8.1 at the first Holm step). Table:
+>   [`interval-coverage`](../experiments/interval-coverage/README.md).
+> - **Schottky pair energy** moves from the supplement to the main text. It
+>   stays secondary and gets no verdict.
+
 > **Revised 2026-12-17 (the data behind the ID test, and a thermal shift).**
 > The training run samples configurations at 142 K, not 300 K
 > ([ADR-0008](ADR-0008-40ry-labels-and-md-protocol.md), notes 2026-12-16 and

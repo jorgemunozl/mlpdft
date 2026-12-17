@@ -1,6 +1,6 @@
 ---
 status: active
-date: 2026-11-21
+date: 2026-12-17
 phase: 2
 owner: jorge
 ---
@@ -24,7 +24,7 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 | New data | 6 bulk LiF replicas at 142 K (stage 5) for calibration and test, split by replica; the 6 SVR runs at 300 K (stages 1 and 3) as a thermal shift; 2 optional F-doped replicas; no interface DFT | [ADR-0005](decisions/ADR-0005-replicas-over-long-runs.md) (rev. 2026-11-21), [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
 | Interface | Evaluation-only structure-shift stress test | [ADR-0006](decisions/ADR-0006-interface-in-scope.md) (rev. 2026-11-21) |
 | Decision rules | Fixed before any result: primary family, verdict rules, seed-pooled two-way intervals, convergence check, secondary metrics (energies, risk–coverage, leakage trend) | [ADR-0009](decisions/ADR-0009-design-c-decision-rules.md) (accepted 2026-12-02) |
-| Training plan | 3-member committee; snapshots with one burn-in cycle; fixed optimiser steps per rung for every arm; seed sets 123–125, 223–225, 323–325; settings of all 12 nodes | [ADR-0007](decisions/ADR-0007-bulk-trained-shift-ladder.md) (rev. 2026-12-02), [experiments/PLAN.md](experiments/PLAN.md) |
+| Training plan | 5-member committee, compared at 4 members; 4 snapshots after one burn-in cycle; 4 heads in MHC and shallow-NLL; fixed optimiser steps per rung for every arm; seed sets 123–127, 223–227, 323–327; settings of all 12 nodes | [ADR-0007](decisions/ADR-0007-bulk-trained-shift-ladder.md) (rev. 2026-12-02), [experiments/PLAN.md](experiments/PLAN.md) |
 
 ## Measured so far
 
@@ -56,9 +56,9 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 
 | Question | Why it is open | Next action |
 |---|---|---|
+| **Which reference energies?** Blocks the GPU nodes | The values in use come from 20 Ry inputs and put Li metal 1.07 eV/atom above the isolated atom ([ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md), note 2026-12-17) | Test one member with shifted references (about 1 h on an A40); then compute both atoms at 40/320 Ry |
 | Do the 142 K replicas sample the training pool's configurations? | Stage 5 not run yet | Submit stage 5; apply the match rule of [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
-| Is the frozen body or the head split the bottleneck? | No committee or frozen probe trained yet | Train both on the 40 Ry bulk pool |
-| Does MHC pass its pre-registered gate? | The gate compares against a committee that does not exist yet | Evaluate at 1,000 labels once the committee lands |
+| Is the frozen body or the head split the bottleneck? | Only the 1,000-label pipeline check exists (seed set 1) | Train the other nodes; compare probe, MHC and committee on the test replicas |
 | Does uncertainty improve acquisition? | Deferred to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)) | None for paper 1 |
 
 ## Next
@@ -67,12 +67,11 @@ Updated 2026-12-17. The baseline trains on data that already exists (the
 40 Ry training pool and the shift sets); only calibration and the
 in-distribution test wait for the replicas.
 
-1. Smoke run on a rented A40 (`configs/shift_ladder/smoke.env`). It checks
-   every arm and re-projects the 12 h budget with the snapshot burn-in.
-2. Baseline: all arms at 1,000 labels, seed set 1
-   (`assets/runs/run_shift_ladder_runpod.md`). Until the replicas exist its
-   numbers are a pipeline check (ADR-0009 rule 10); its models are kept for the
-   evaluation-only rerun.
+1. Settle the reference energies (first row of the table above). No training
+   node starts before that.
+2. Baseline (1,000 labels, seed set 1): done 2026-12-03 and used as the
+   pipeline check of ADR-0009 rule 10. Its committee and snapshot run are
+   retrained at the new sizes in node `L1000-s1`.
 3. Stage 3 (5 bulk replicas) received 2026-12-15. Mean temperature passes the
    ADR-0008 safeguard and the trend check fails; the replicas are kept with
    that caveat (ADR-0008 note 2026-12-15). They are a thermal shift, not

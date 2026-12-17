@@ -1,5 +1,11 @@
 # Run the shift-ladder GPU jobs on SLURM
 
+> **On hold since 2026-12-17.** Do not start a training job until the isolated-atom
+> reference energies are settled
+> ([ADR-0008](../research/decisions/ADR-0008-40ry-labels-and-md-protocol.md), note
+> 2026-12-17): if they change, every full fine-tune is repeated. The DFT jobs are
+> not affected.
+
 These are graphics processing unit (GPU) jobs for the SLURM job scheduler, one
 GPU per job:
 - 1 setup check (a minute or two, no training);

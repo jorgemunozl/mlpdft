@@ -1,5 +1,11 @@
 # Run the shift-ladder baseline on RunPod (12 h)
 
+> **On hold since 2026-12-17.** Do not start a training job until the isolated-atom
+> reference energies are settled
+> ([ADR-0008](../research/decisions/ADR-0008-40ry-labels-and-md-protocol.md), note
+> 2026-12-17): if they change, every full fine-tune is repeated. The DFT jobs are
+> not affected.
+
 One A40 pod runs two things: a 30-minute smoke run, then the 1,000-label
 baseline (about 8.5 h; the smoke run's projection gives the measured figure). Results go to the private Hugging Face repository after
 each arm, so a run stopped early keeps everything that finished.
