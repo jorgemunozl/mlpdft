@@ -951,7 +951,7 @@ def parse_args() -> argparse.Namespace:
         metavar="EV_PER_ATOM",
         help=(
             "Added to the isolated-atom reference energy of every element "
-            "(test of 2026-12-17: ENERGY_OFFSET comes from 20 Ry inputs, ADR-0008; default: 0)"
+            "(ENERGY_OFFSET comes from 20 Ry inputs; ADR-0008, result note 2026-12-17; default: 0)"
         ),
     )
     parser.add_argument("--snapshot-count", type=int, default=3)
