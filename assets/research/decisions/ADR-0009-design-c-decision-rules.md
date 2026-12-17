@@ -221,6 +221,9 @@ superseded_by: —
 >    The energy reference is left as phase 1 leaves it (about 5.6 eV/atom
 >    off). The foundation-readout committee also starts about 3.1 eV/atom off
 >    (baseline log), and its forces are not disturbed.
+>    *Corrected 2026-12-17: not disturbed on the time block only. On the shifted
+>    sets the offset raises the force RMSE by up to 3.2 times (ADR-0008, result
+>    note 2026-12-17).*
 > 2. **Shallow ensemble: MACE's trainer runs the warm-up.** Two runs with this
 >    repository's own loop failed the warm-up screen:
 >    - the follow-up, with 30 warm-up epochs of 60: fall 45.9 %;

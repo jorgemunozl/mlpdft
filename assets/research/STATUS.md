@@ -56,7 +56,7 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 
 | Question | Why it is open | Next action |
 |---|---|---|
-| **Which reference energies?** Blocks the GPU nodes | The values in use come from 20 Ry inputs and put Li metal 1.07 eV/atom above the isolated atom ([ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md), note 2026-12-17) | Test one member with shifted references (about 1 h on an A40); then compute both atoms at 40/320 Ry |
+| **Which reference energies?** Blocks the GPU nodes | Tested 2026-12-17: the 20 Ry values raise the force RMSE of a full fine-tune by 1.4 to 3.2 times on the four shifted sets and leave the time block unchanged ([ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md), result note 2026-12-17) | Owner confirms the shift of −3.08096 eV/atom for committee and snapshots; then the smoke check and `L1000-s1` |
 | Do the 142 K replicas sample the training pool's configurations? | Stage 5 not run yet | Submit stage 5; apply the match rule of [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
 | Is the frozen body or the head split the bottleneck? | Only the 1,000-label pipeline check exists (seed set 1) | Train the other nodes; compare probe, MHC and committee on the test replicas |
 | Does uncertainty improve acquisition? | Deferred to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)) | None for paper 1 |
@@ -67,8 +67,9 @@ Updated 2026-12-17. The baseline trains on data that already exists (the
 40 Ry training pool and the shift sets); only calibration and the
 in-distribution test wait for the replicas.
 
-1. Settle the reference energies (first row of the table above). No training
-   node starts before that.
+1. Confirm the corrected reference energies (first row of the table above) and
+   add `--reference-energy-shift` to the node files. No training node starts
+   before that.
 2. Baseline (1,000 labels, seed set 1): done 2026-12-03 and used as the
    pipeline check of ADR-0009 rule 10. Its committee and snapshot run are
    retrained at the new sizes in node `L1000-s1`.

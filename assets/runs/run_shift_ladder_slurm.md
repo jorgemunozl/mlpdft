@@ -1,10 +1,11 @@
 # Run the shift-ladder GPU jobs on SLURM
 
-> **On hold since 2026-12-17.** Do not start a training job until the isolated-atom
-> reference energies are settled
-> ([ADR-0008](../research/decisions/ADR-0008-40ry-labels-and-md-protocol.md), note
-> 2026-12-17): if they change, every full fine-tune is repeated. The DFT jobs are
-> not affected.
+> **On hold since 2026-12-17.** The isolated-atom reference energies in the node
+> files' recipe are wrong for the 40 Ry labels and damage the forces of the
+> committee and the snapshots under shift
+> ([ADR-0008](../research/decisions/ADR-0008-40ry-labels-and-md-protocol.md), result
+> note 2026-12-17). Do not start a training job until the node files carry
+> `--reference-energy-shift`. The DFT jobs are not affected.
 
 These are graphics processing unit (GPU) jobs for the SLURM job scheduler, one
 GPU per job:
