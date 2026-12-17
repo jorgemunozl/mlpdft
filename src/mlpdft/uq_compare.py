@@ -944,6 +944,16 @@ def parse_args() -> argparse.Namespace:
             "--epochs or --scratch-epochs"
         ),
     )
+    parser.add_argument(
+        "--reference-energy-shift",
+        type=float,
+        default=0.0,
+        metavar="EV_PER_ATOM",
+        help=(
+            "Added to the isolated-atom reference energy of every element "
+            "(test of 2026-12-17: ENERGY_OFFSET comes from 20 Ry inputs, ADR-0008; default: 0)"
+        ),
+    )
     parser.add_argument("--snapshot-count", type=int, default=3)
     parser.add_argument(
         "--snapshot-burn-in-cycles",
@@ -1282,8 +1292,10 @@ def _read_frames(path: Path, require_labels: bool = True) -> list[Atoms]:
     return list(frames)
 
 
-def _isolated_atom_energies(frames: list[Atoms]) -> dict[int, float]:
+def _isolated_atom_energies(frames: list[Atoms], shift: float = 0.0) -> dict[int, float]:
     """Restrict the isolated-atom reference to species actually in the data.
+
+    ``shift`` (eV per atom) is added to the reference of every species.
 
     ``ENERGY_OFFSET`` carries B as well as Li and F.  The UQ splits are Li/F
     only, and MACE builds one atomic-energy entry per species in the data, so
@@ -1295,7 +1307,7 @@ def _isolated_atom_energies(frames: list[Atoms]) -> dict[int, float]:
         raise ValueError(
             f"No isolated-atom reference energy for Z={missing}; add it to ENERGY_OFFSET"
         )
-    return {number: ENERGY_OFFSET[number] for number in sorted(present)}
+    return {number: ENERGY_OFFSET[number] + shift for number in sorted(present)}
 
 
 def _make_bootstrap_files(
@@ -1658,8 +1670,10 @@ def _run_training(
         energy_offset = _isolated_atom_energies(
             _read_frames(train_file)
             + _read_frames(valid_file)
-            + _read_frames(test_file)
+            + _read_frames(test_file),
+            getattr(options, "reference_energy_shift", 0.0),
         )
+    print(f"[uq_compare] {run_name}: atomic reference energies (eV) {energy_offset}")
 
     run_dir.mkdir(parents=True, exist_ok=False)
     # MACE creates this folder only when it writes a checkpoint, but saves the
@@ -3641,6 +3655,7 @@ def main() -> None:
         "scratch_epochs": options.scratch_epochs,
         "scratch_lr": options.scratch_lr,
         "first_member_only": options.first_member_only,
+        "reference_energy_shift_eV_per_atom": options.reference_energy_shift,
         "rule3_controls": controls or None,
         "mhc_epochs": mhc_epochs,
         "probe_epochs": probe_epochs,

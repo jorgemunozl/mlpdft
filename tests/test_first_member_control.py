@@ -40,6 +40,16 @@ CONTROL_ENV = REPO / "configs" / "shift_ladder" / "scratch_control.env"
 ORIGINAL_REVISION = "0372b788541a90a27a4570448ae3cabea98060f4"  # run 1948e906's dataset (its run.log)
 
 
+class ReferenceEnergyShiftTests(unittest.TestCase):
+    def test_every_species_moves_by_the_shift(self):
+        frames = lif_frames(2)
+        plain = uc._isolated_atom_energies(frames)
+        shifted = uc._isolated_atom_energies(frames, -3.08096)
+        self.assertEqual(set(plain), {3, 9})
+        for number in plain:
+            self.assertAlmostEqual(shifted[number] - plain[number], -3.08096, places=9)
+
+
 class SeedCheckTests(unittest.TestCase):
     def test_one_seed_is_enough_for_every_committee_arm_with_the_flag(self):
         for arm in uc.COMMITTEE_ARMS:
