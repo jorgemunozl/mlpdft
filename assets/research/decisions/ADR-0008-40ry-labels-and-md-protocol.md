@@ -8,6 +8,49 @@ supersedes: —
 superseded_by: —
 ---
 
+> **Note 2026-12-17 (result): the wrong reference energies damaged the forces
+> under shift.** The test proposed in the next note ran on an A40 (run
+> `e860bd4b`, commit ccc817f): committee member 123 retrained with one change,
+> both references lower by 3.08096 eV/atom, so that the foundation model starts
+> 0.10 meV/atom off instead of 3,081. The bootstrap file and the evaluation
+> frames are identical to those of `baseline-1000-s1`, and of MACE's logged
+> training options only the reference energies differ.
+>
+> | Set | Force RMSE, old references (meV/Å) | Corrected | Change | Limit | Verdict | Untuned model |
+> |---|---|---|---|---|---|---|
+> | `test_timeblock` | 1.985 | 1.973 | −0.012 | 0.026 | holds | 7.0 |
+> | `shift_bulk_npt` | 3.590 | 2.490 | −1.100 | 0.218 | fails | 7.0 |
+> | `shift_li_metal` | 25.87 | 14.19 | −11.69 | 0.84 | fails | 8.7 |
+> | `shift_fdoped` | 84.62 | 27.24 | −57.38 | 2.56 | fails | 10.2 |
+> | `shift_interface` | 290.7 | 91.2 | −199.5 | 10.1 | fails | 33.0 |
+>
+> - **Rule, fixed before the run:** every change at most the range of the three
+>   baseline members. Four of five sets fail, by 5 to 22 times the limit. One
+>   member, one seed set.
+> - **The in-distribution set did not show it.** On the time block the two
+>   models agree; only the shifted sets reveal the damage.
+> - **Part of the loss under shift remains:** the corrected member is still 1.6
+>   to 2.8 times worse than the untuned model on the three far sets.
+> - **The corrected values are physically sensible.** The mean label of the
+>   training bootstrap then lies 8.79 eV per LiF below the references, close to
+>   the atomization energy of LiF from measured formation enthalpies (about
+>   8.9 eV); the old ones gave 14.95 eV.
+> - **What is affected:** every arm trained on energies used the old values:
+>   committee, snapshots, and the exploratory `committee-reinit`,
+>   `committee-forcefirst` and `committee-scratch`. The size of the effect is
+>   measured for the committee member only. The MHC, the probe, LLPR and the shallow ensemble keep
+>   the body frozen and train on forces only, so they are not.
+> - **Single-atom DFT is not needed for the training.** Every training frame is
+>   Li32F32, so only the sum of the two references enters the loss, and the shift
+>   fixes that sum. Two atoms at 40/320 Ry would fix how it divides between Li
+>   and F, which changes no force and no centred energy, and can be applied
+>   after training. MACE 0.3.15 offers the same procedure for fine-tuning
+>   (`E0s: estimated`, a least-squares fit of the foundation model's error on
+>   the training data).
+> - **Proposed, for the owner to confirm:** train the committee and the snapshots
+>   of all 12 nodes with `--reference-energy-shift -3.08096`. The GPU hold stays
+>   until then.
+
 > **Note 2026-12-17: the isolated-atom reference energies do not belong to the
 > 40 Ry labels.** Open; the owner decides.
 > - Every training run uses `ENERGY_OFFSET` (`src/mlpdft/constants.py`): Li
