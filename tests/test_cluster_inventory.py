@@ -178,6 +178,18 @@ def test_link_dataset(tmp_path):
     assert ci.link_dataset(repo, root, dataset) == 0  # idempotent
 
 
+def test_stage5_replicas_get_their_own_dataset_names(tmp_path):
+    repo, root = make_repo(tmp_path), tmp_path / "out"
+    job = "stage5_replicas_bulk_LiF_142K/bulk_LiF_svr_s108"
+    folder = repo / ci.QE_CAMPAIGN / job
+    folder.mkdir(parents=True)
+    (folder / "job.sbatch").write_text("#!/bin/bash\n")
+    (folder / "pw.in").write_text(MD_IN)
+    names = [str(name) for name, _ in ci.dataset_links(repo, root)]
+    assert "LIF64_KJPAW_REP142_S108/LIF64_KJPAW_REP142_S108.out" in names
+    assert "qe_stage5_results.tar.gz" in by_name(ci.qe_items(repo, root))[job].fetch
+
+
 @pytest.mark.parametrize("text,groups", [
     ('ARM_GROUPS="${ARM_GROUPS:-snapshots committee}"\n', "snapshots committee"),
     ("ARM_GROUPS=zero-shot\n", "zero-shot"),

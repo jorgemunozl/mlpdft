@@ -21,7 +21,7 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 | Active learning | Not in paper 1; deferred to a follow-up paper with new DFT labels and shifted-environment replicas. Paper 1 keeps shift-detection AUROC and risk–coverage | [ADR-0010](decisions/ADR-0010-active-learning-deferred.md) (2026-12-05) |
 | Frame spacing | Fixed stride of 10 steps for training; calibration and test from independent replicas; τ reported, never used to pick the stride | [ADR-0003](decisions/ADR-0003-qe-decorrelation-stride.md) (rev. 2026-11-21) |
 | Validation split | No validation-based model selection; a small unreported monitor slice only | [ADR-0004](decisions/ADR-0004-monitor-not-validation.md) |
-| New data | 2 thermostat pilots + 5 bulk LiF replicas (3,000 steps each), split by replica; 2 optional F-doped replicas; no interface DFT | [ADR-0005](decisions/ADR-0005-replicas-over-long-runs.md) (rev. 2026-11-21) |
+| New data | 6 bulk LiF replicas at 142 K (stage 5) for calibration and test, split by replica; the 6 SVR runs at 300 K (stages 1 and 3) as a thermal shift; 2 optional F-doped replicas; no interface DFT | [ADR-0005](decisions/ADR-0005-replicas-over-long-runs.md) (rev. 2026-11-21), [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
 | Interface | Evaluation-only structure-shift stress test | [ADR-0006](decisions/ADR-0006-interface-in-scope.md) (rev. 2026-11-21) |
 | Decision rules | Fixed before any result: primary family, verdict rules, seed-pooled two-way intervals, convergence check, secondary metrics (energies, risk–coverage, leakage trend) | [ADR-0009](decisions/ADR-0009-design-c-decision-rules.md) (accepted 2026-12-02) |
 | Training plan | 3-member committee; snapshots with one burn-in cycle; fixed optimiser steps per rung for every arm; seed sets 123–125, 223–225, 323–325; settings of all 12 nodes | [ADR-0007](decisions/ADR-0007-bulk-trained-shift-ladder.md) (rev. 2026-12-02), [experiments/PLAN.md](experiments/PLAN.md) |
@@ -38,6 +38,12 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 - **Basis-set stress:** the same bulk LiF cell is at −406 kbar at 30 Ry and
   −35 kbar at 40 Ry. All 20–30 Ry runs are therefore excluded
   ([ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md)).
+- **Stages 1 and 2 (2026-12-04):** SVR chosen for the new runs. 40 Ry accepted:
+  the force RMSE against 80 Ry is 2.2–4.4 meV/Å in the four environments (limit
+  10), and a 4×4×4 grid changes forces by at most 3.6 meV/Å.
+- **Training configurations (2026-12-16):** the old Andersen runs sample half
+  their set temperature; the training pool averages 142 K
+  ([ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md)).
 - **MHC-4D at 1,000 labels** (retired interim dataset, 30 Ry labels; fails its
   own H3 calibration rule):
   - 33.25 meV/Å test force RMSE;
@@ -50,15 +56,14 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 
 | Question | Why it is open | Next action |
 |---|---|---|
-| Which thermostat decorrelates bulk LiF faster at `nraise = 100`? | Stage 1 pilot not run yet | Submit stage 1; apply the decision rule in the [plan](datasets/shift-ladder-40ry/PLAN.md) |
-| Is 40 Ry converged enough for forces? | No cutoff or k-point check exists | Submit stage 2; accept if the force RMSE vs 80 Ry is ≤ 10 meV/Å |
+| Do the 142 K replicas sample the training pool's configurations? | Stage 5 not run yet | Submit stage 5; apply the match rule of [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
 | Is the frozen body or the head split the bottleneck? | No committee or frozen probe trained yet | Train both on the 40 Ry bulk pool |
 | Does MHC pass its pre-registered gate? | The gate compares against a committee that does not exist yet | Evaluate at 1,000 labels once the committee lands |
 | Does uncertainty improve acquisition? | Deferred to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)) | None for paper 1 |
 
 ## Next
 
-Updated 2026-12-02. The baseline trains on data that already exists (the
+Updated 2026-12-17. The baseline trains on data that already exists (the
 40 Ry training pool and the shift sets); only calibration and the
 in-distribution test wait for the replicas.
 
@@ -70,9 +75,14 @@ in-distribution test wait for the replicas.
    evaluation-only rerun.
 3. Stage 3 (5 bulk replicas) received 2026-12-15. Mean temperature passes the
    ADR-0008 safeguard and the trend check fails; the replicas are kept with
-   that caveat (ADR-0008 note 2026-12-15).
-4. Evaluation-only rerun of the baseline once the replicas arrive:
+   that caveat (ADR-0008 note 2026-12-15). They are a thermal shift, not
+   in-distribution data: the training run samples 142 K (note 2026-12-16).
+4. Stage 5: 6 bulk replicas at 142 K for calibration and test, to submit on
+   the cluster ([`run_qe_stage5.md`](../runs/run_qe_stage5.md)). When they
+   arrive: `cluster_inventory.py ingest`, then `replica_match_check.py`, then
+   the dataset build with the thermal shift set.
+5. Evaluation-only rerun of the baseline once the stage 5 replicas arrive:
    calibration, the in-distribution test and the leakage comparison.
-5. The other 11 nodes (rungs and seed sets; table in
+6. The other 11 nodes (rungs and seed sets; table in
    [experiments/PLAN.md](experiments/PLAN.md)), plus any convergence control
    that ADR-0009 rule 1 calls for.

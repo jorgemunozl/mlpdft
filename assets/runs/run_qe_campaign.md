@@ -1,20 +1,77 @@
 # Run the QE campaign
 
-Two batches of SLURM jobs, with the same settings as the earlier LiF runs
+Three batches of SLURM jobs, with the same settings as the earlier LiF runs
 (QE 7.4, 40 Ry).
 
 | Batch | Jobs | Status | Send back |
 |---|---|---|---|
 | 1: stages 0–2 (preflight, 2 pilots, 4 cutoff checks) | 7 | **Done.** Finished 2026-12-02, received 2026-12-03 | Nothing more. Please do not send `qe_campaign_results.tar.gz` again. |
-| 2: stage 3 (5 bulk replicas) | 5 | **To run now** | `qe_stage3_results.tar.gz` (about 150 MB) |
+| 2: stage 3 (5 bulk replicas, 300 K) | 5 | **Done.** Received 2026-12-15 | Nothing more. |
+| 3: stage 5 (6 bulk replicas, 142 K) | 6 | **To run now** | `qe_stage5_results.tar.gz` (about 180 MB) |
 
-## Batch 2: stage 3, five bulk replicas (to run now)
+## Batch 3: stage 5, six bulk replicas at 142 K (to run now)
+
+6 jobs, about 21 h each if they run in parallel (30 h limit). Same settings and
+same `config.env` as stage 3; only the temperature (142 K on purpose) and the
+starting positions differ. Version with more checks:
+[`run_qe_stage5.md`](run_qe_stage5.md) (`RUN_STAGE5.md` in
+`qe-stage5-inputs.tar.gz`). There is no stage 4 to run.
+
+### 1. Get the stage 5 inputs
+
+You need the folder `stage5_replicas_bulk_LiF_142K` next to
+`stage3_replicas_bulk_LiF`.
+
+- If your copy is a git clone:
+  ```bash
+  cd mlpdft
+  git pull --ff-only
+  ```
+- If your copy came from an archive: extract `qe-stage5-inputs.tar.gz` in the
+  folder that holds `quantum_expresso/`:
+  ```bash
+  tar xzf qe-stage5-inputs.tar.gz
+  ```
+
+Then:
+
+```bash
+cd assets/quantum_expresso/campaign-2026-11   # or quantum_expresso/campaign-2026-11
+ls stage5_replicas_bulk_LiF_142K
+```
+
+It should list `bulk_LiF_svr_s108` … `bulk_LiF_svr_s113`.
+
+### 2. Submit
+
+```bash
+./submit.sh stage5_replicas_bulk_LiF_142K
+```
+
+It prints 6 job ids. If a job stops early or runs out of time, send me its
+`pw.out` and `slurm.e*` files.
+
+### 3. When `squeue -u $USER` shows no jobs left
+
+```bash
+tar czf qe_stage5_results.tar.gz stage5_replicas_bulk_LiF_142K
+tar tzf qe_stage5_results.tar.gz | grep -c '/pw.out$'
+```
+
+The second command must print `6`. Send me `qe_stage5_results.tar.gz`.
+
+## Batch 2: stage 3, five bulk replicas (done; kept for reference)
+
+Finished and received on 2026-12-15; there is nothing left to do for this batch.
+
+<details>
+<summary>The original steps</summary>
 
 5 jobs, about 21 h each if they run in parallel (30 h limit). Same settings,
 same `config.env` as batch 1. Version with more checks:
 [`run_qe_stage3.md`](run_qe_stage3.md) (`RUN_STAGE3.md` in `qe-stage3-inputs.tar.gz`).
 
-### 1. Get the stage 3 inputs
+**1. Get the stage 3 inputs**
 
 You need the folder `stage3_replicas_bulk_LiF` next to `stage0_preflight`,
 `stage1_pilot` and `stage2_cutoff`. It is not in the November files.
@@ -40,7 +97,7 @@ ls stage3_replicas_bulk_LiF
 
 It should list `bulk_LiF_svr_s103` … `bulk_LiF_svr_s107`.
 
-### 2. Submit
+**2. Submit**
 
 ```bash
 ./submit.sh stage3_replicas_bulk_LiF
@@ -49,7 +106,7 @@ It should list `bulk_LiF_svr_s103` … `bulk_LiF_svr_s107`.
 It prints 5 job ids. These jobs do not wait for a preflight. If a job stops
 early or runs out of time, send me its `pw.out` and `slurm.e*` files.
 
-### 3. When `squeue -u $USER` shows no jobs left
+**3. When `squeue -u $USER` shows no jobs left**
 
 ```bash
 tar czf qe_stage3_results.tar.gz stage3_replicas_bulk_LiF
@@ -57,6 +114,8 @@ tar tzf qe_stage3_results.tar.gz | grep -c '/pw.out$'
 ```
 
 The second command must print `5`. Send me `qe_stage3_results.tar.gz`.
+
+</details>
 
 ## Batch 1: stages 0–2 (done; kept for reference)
 

@@ -57,6 +57,19 @@ python3 src/mlpdft/utils/make_qe_campaign.py --stage replicas --env bulk_LiF \
 ./submit.sh stage3_replicas_bulk_LiF
 ```
 
+Stage 5 is the calibration and test data of the paper: six SVR replicas at
+142 K, the temperature that the training run's configurations sample
+([ADR-0008](../../research/decisions/ADR-0008-40ry-labels-and-md-protocol.md),
+notes 2026-12-16 and 2026-12-17). Runbook:
+[`assets/runs/run_qe_stage5.md`](../../runs/run_qe_stage5.md).
+
+```bash
+python3 src/mlpdft/utils/make_qe_campaign.py --stage replicas --env bulk_LiF \
+  --thermostat svr --tempw 142 --seeds 108 109 110 111 112 113 \
+  --dataset-root /home/jorge/project/mlpdft/dataset --out assets/quantum_expresso/campaign-2026-11
+./submit.sh stage5_replicas_bulk_LiF_142K
+```
+
 ## If a job hits its time limit
 
 `max_seconds` stops pw.x cleanly one hour before the SLURM limit. To continue,
@@ -70,9 +83,17 @@ overwritten. The cutoff jobs skip every single point that already finished.
 Keep every archive the cluster sends in `cluster_outputs/` (gitignored):
 
 ```bash
-python scripts/cluster_inventory.py ingest ~/Downloads/qe_stage3_results.tar.gz   # keeps it in inbox/, unpacks it
+python scripts/cluster_inventory.py ingest ~/Downloads/qe_stage5_results.tar.gz   # keeps it in inbox/, unpacks it
 python scripts/cluster_inventory.py link-dataset   # the dataset/ entries below, as links
 python scripts/cluster_inventory.py check          # cluster_outputs/INVENTORY.md: what is still missing
+```
+
+When stage 5 is in, run the match check that was fixed before the runs:
+
+```bash
+python3 src/mlpdft/utils/replica_match_check.py --json match.json \
+  --pool-run dataset/LIF64_KJPAW_FINAL/LIF64_KJPAW_FINAL.out \
+  dataset/LIF64_KJPAW_REP142_S*/LIF64_KJPAW_REP142_S*.out
 ```
 
 `link-dataset` makes these entries in the dataset folder (`/home/jorge/project/mlpdft/dataset`):
@@ -84,6 +105,7 @@ python scripts/cluster_inventory.py check          # cluster_outputs/INVENTORY.m
 | `stage1_pilot/bulk_andersen_s102/pw.out` | `LIF64_KJPAW_PILOT_AND_S102/LIF64_KJPAW_PILOT_AND_S102.out` |
 | `stage2_cutoff/<env>/outputs/` | `CUTOFF_CHECK_2026_11/<env>/outputs/` |
 | `stage3_replicas_bulk_LiF/<job>/pw.out` | `LIF64_KJPAW_REP_S<seed>/LIF64_KJPAW_REP_S<seed>.out` |
+| `stage5_replicas_bulk_LiF_142K/<job>/pw.out` | `LIF64_KJPAW_REP142_S<seed>/LIF64_KJPAW_REP142_S<seed>.out` |
 
 Also keep each job's `pw.in` next to its output, and bring any
 `pw.restart<N>.out` back with its `pw.out`.

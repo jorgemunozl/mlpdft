@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-11-21
-revised: 2026-12-16
+revised: 2026-12-17
 phase: 2
 owner: jorge
 supersedes: —
@@ -97,6 +97,59 @@ superseded_by: —
 > temperature near 150 K. The 300 K replicas are a thermal shift from it, not
 > in-distribution data. Nothing has been calibrated or tested on them. The
 > choice of in-distribution data is open and goes to the owner.
+
+> **Note 2026-12-17: stage 5, six SVR replicas at 142 K are the
+> in-distribution data.** The owner chose this path on 2026-12-17. Nothing
+> has been calibrated or tested on any replica yet.
+>
+> - **Runs:** 6 bulk LiF replicas, seeds 108–113, SVR with `nraise = 100`,
+>   3,000 steps each, inputs otherwise identical to stage 3
+>   (`stage5_replicas_bulk_LiF_142K`). The starting displacements scale with
+>   √T: σ = 0.041 Å.
+> - **Why 142 K and not 150 K.** The bug gives half of `tempw` only once a
+>   run has settled, and this one warms slowly: steps 500–2,000 average
+>   127 K. The 1,536 pool frames average 142 K by two estimates: 141.7 K from
+>   the potential energy above the ideal lattice, and 141.9 K from the
+>   forces, which needs no reference energy.
+> - **Why SVR and not the old thermostat.** The old settings cannot give
+>   independent replicas: their dynamics are a random walk with a force
+>   correlation time of about 720 steps. In theory both thermostats sample a
+>   canonical ensemble of configurations, so at equal temperature the two
+>   sets should match. The rule below tests that.
+> - **Split, fixed now:** calibration s108, s109, s110; test s111, s112, s113.
+> - **The 300 K replicas** (s101, s103–s107) become a thermal shift set
+>   (ADR-0009 note 2026-12-17). Their calibration/test split is void.
+> - **Upstream:** the bug is reported as
+>   [QEF/q-e issue 925](https://gitlab.com/QEF/q-e/-/work_items/925), with a
+>   fix in merge request 3082. New jobs use SVR, which is not affected.
+>
+> **Match rule, fixed before any stage 5 job runs**
+> (`src/mlpdft/utils/replica_match_check.py`). The 1,200 replica frames
+> pooled are compared with the 1,536 pool frames:
+>
+> | Quantity | Training pool | Limit | `test_timeblock` (same run) | 300 K replicas |
+> |---|---|---|---|---|
+> | Energy above the ideal lattice (meV/atom) | 18.02 | ±10 % | 18.11, passes | 36.87, fails |
+> | Force RMS, all components (eV/Å) | 0.233 | ±5 % | 0.236, passes | 0.345, fails |
+> | Force RMS, Li | 0.211 | ±10 % | 0.222, passes | 0.312, fails |
+> | Force RMS, F | 0.253 | ±10 % | 0.249, passes | 0.375, fails |
+> | Li–F distance, mean (Å) | 2.044 | ±0.01 | 2.044, passes | 2.047, passes |
+> | Li–F distance, standard deviation (Å) | 0.089 | ±10 % | 0.087, passes | 0.125, fails |
+>
+> The limits were set on 2026-12-17 from the two control columns. A first
+> draft had ±5 % for the single species and the distance width; the training
+> run's own time block missed it for Li (5.3 %), so those two are ±10 %.
+> Expected values at 142 K, scaling the 300 K replicas harmonically:
+> 17.5 meV/atom, 0.238 eV/Å and 0.086 Å, all inside the limits.
+>
+> **Temperature check,** replacing the stage 3 safeguard for these runs: the
+> pooled printed temperature within 142 ± 5 K, and zero inside the 95 % t
+> interval of the mean of the 6 run slopes. The stage 3 rule judged the trend
+> by a within-run bootstrap, whose error was 2–3 times too small (note
+> 2026-12-15).
+>
+> **If a check fails,** the replicas and the split stay, `tempw` is not
+> retuned, and the mismatch is reported next to every in-distribution result.
 
 # ADR-0008: 40 Ry labels only, and an MD protocol that decorrelates
 

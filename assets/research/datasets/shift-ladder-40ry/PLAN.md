@@ -21,9 +21,10 @@ Job folders: [`assets/quantum_expresso/campaign-2026-11/`](../../../quantum_expr
 
 | Role | Source (all 40/320 Ry) | Exists? |
 |---|---|---|
-| Training pool | `LIF64_KJPAW_FINAL`: bulk LiF, NVT 300 K, 18,980 steps | yes; re-extract from the log |
-| Calibration, in distribution | 3 new bulk LiF replicas (300 K) | stages 1 and 3 |
-| Test, in distribution | 3 more new bulk LiF replicas (300 K) | stages 1 and 3 |
+| Training pool | `LIF64_KJPAW_FINAL`: bulk LiF, thermostat set to 300 K, configurations at 142 K (ADR-0008 note 2026-12-16), 18,980 steps | yes; re-extract from the log |
+| Calibration, in distribution | 3 bulk LiF replicas at 142 K (s108–s110) | stage 5, to run |
+| Test, in distribution | 3 bulk LiF replicas at 142 K (s111–s113) | stage 5, to run |
+| Thermal shift | 6 bulk LiF replicas at 300 K (s101, s103–s107) | yes (stages 1 and 3) |
 | Shift 1, thermodynamic state | `LIF64_KJPAW_NPT_FINAL`: bulk LiF, variable cell, no thermostat; kinetic ≈ 160 K and V ≈ 531 Å³, yet larger forces than the 300 K run (rms 0.445 vs 0.403 eV/Å) | yes |
 | Shift 2, chemistry | `LIWITHF_KJPAW_FINAL` (F-doped Li), `BCC_54_KJPAW_FINAL` (Li metal); optional 2 F-doped replicas | yes / stage 4 |
 | Shift 3, structure | `LIFINTERFACE_KJPAW_V2` after step 586 (LiF/Li film; drifting stress test) | yes |
@@ -47,6 +48,7 @@ history with it.
 | 2 Cutoff and k-point check | 4 jobs, 77 single points on existing frames | ~7 | ≤ 9 h | — |
 | 3 Bulk replicas | 5 bulk MD runs × 3,000 steps with the winning thermostat | ~92 | ~18 h | stage 1 decision |
 | 4 F-doped replicas (optional) | 2 MD runs × 3,000 steps | ~110 | ~55 h | stage 1 decision |
+| 5 Bulk replicas at 142 K | 6 bulk MD runs × 3,000 steps, SVR | ~126 | ~21 h | — |
 
 Stages 0–2 are submitted together with `./submit.sh all`; the pilots wait for
 the preflight. The total is about 5.6 node-days without
@@ -107,6 +109,11 @@ pilot energy reaches its plateau.
 > of 2026-12-04 records it, together with a pooled temperature check on the 6
 > SVR runs and the replica split (calibration s101, s103, s104; test s105,
 > s106, s107). Inputs: `assets/quantum_expresso/campaign-2026-11/stage3_replicas_bulk_LiF/`.
+
+> **Revised 2026-12-17.** The 300 K replicas are not in-distribution data: the
+> training run samples configurations at 142 K. Stage 5 replaces them for
+> calibration (s108–s110) and test (s111–s113), and they become the thermal
+> shift set. Split, match rule and temperature check: ADR-0008 note 2026-12-17.
 
 ### Acceptance of stage 2
 

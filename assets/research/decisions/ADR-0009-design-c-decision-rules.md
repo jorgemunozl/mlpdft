@@ -9,6 +9,25 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Revised 2026-12-17 (the data behind the ID test, and a thermal shift).**
+> The training run samples configurations at 142 K, not 300 K
+> ([ADR-0008](ADR-0008-40ry-labels-and-md-protocol.md), notes 2026-12-16 and
+> 2026-12-17). Made before any number on a replica exists; no rule, metric or
+> threshold below changes.
+> - **Calibration set:** s108, s109, s110. **ID test:** s111, s112, s113.
+>   Both are new SVR replicas at 142 K.
+> - **New shift set, thermal:** the six 300 K SVR runs (s101, s103–s107), 1,200
+>   frames. It is the only shift set made of independent trajectories, so its
+>   data unit is the replica (6 × 3 cells). α and the conformal multiplier
+>   come from the calibration set unchanged. Like every shift set it is
+>   exploratory. The Andersen pilot s102 is not used.
+> - **`test_timeblock`** keeps its role in rule 10. It also controls for the
+>   change of thermostat, because it comes from the training run itself: it
+>   shares the pool's thermostat but not its independence, and the replicas
+>   the reverse. It is still never reported as ID performance.
+> - The result of the match check fixed in ADR-0008 is reported with the
+>   first ID number, whatever it is.
+
 > **Recorded 2026-12-11 (rule-3 control of `committee-scratch`: failed).**
 > The owner asked for the control (2026-12-11), as the 2026-12-07 note
 > requires.

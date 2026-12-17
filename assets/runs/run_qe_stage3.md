@@ -1,5 +1,8 @@
 # Run QE stage 3: 5 bulk LiF replicas
 
+> **Done.** All 5 runs were received on 2026-12-15. The batch to run now is
+> stage 5: [`run_qe_stage5.md`](run_qe_stage5.md).
+
 5 SLURM jobs, the second batch of the QE campaign. Each job is a 3,000-step
 molecular-dynamics run of 64-atom bulk LiF at 300 K, with the settings of
 the first batch: QE 7.4, 40 Ry, the same pseudopotentials and the SVR

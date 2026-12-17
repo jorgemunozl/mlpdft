@@ -68,6 +68,8 @@ PILOT_NAMES = {
     "stage1_pilot/bulk_andersen_s102": "LIF64_KJPAW_PILOT_AND_S102",
 }
 REPLICA_JOB = re.compile(r"stage3_replicas_bulk_LiF/bulk_LiF_\w+_s(\d+)$")
+# Stage 5: 142 K replicas (ADR-0008 note 2026-12-17) -> LIF64_KJPAW_REP142_S<seed>
+REPLICA142_JOB = re.compile(r"stage5_replicas_bulk_LiF_142K/bulk_LiF_\w+_s(\d+)$")
 
 RUNPOD_DIR = "runpod-gpu"
 HF_FILES = "HF_FILES.json"
@@ -859,6 +861,11 @@ def dataset_links(repo: Path, root: Path) -> list[tuple[Path, Path]]:
         m = REPLICA_JOB.match(rel)
         if m:
             jobs[rel] = f"LIF64_KJPAW_REP_S{m.group(1)}"
+    for job in sorted(campaign.glob("stage5_replicas_bulk_LiF_142K/*/job.sbatch")):
+        rel = job.parent.relative_to(campaign).as_posix()
+        m = REPLICA142_JOB.match(rel)
+        if m:
+            jobs[rel] = f"LIF64_KJPAW_REP142_S{m.group(1)}"
     for rel, name in jobs.items():
         src = qe / rel
         pairs.append((Path(name) / f"{name}.in", src / "pw.in"))

@@ -19,6 +19,12 @@ cutoff    Single points on frames of the existing 40 Ry runs at 30/40/60/80 Ry
           dropped.
 replicas  NVT replicas from the ideal lattice with the thermostat chosen after
           the pilot (bulk LiF, or F-doped Li as an optional shifted set).
+          At the default --tempw 300 they go to stage3_replicas_<env>. Any
+          other --tempw writes stage5_replicas_<env>_<T>K instead, with the
+          starting displacements scaled by sqrt(T / 300 K). Stage 5 exists
+          because the old Andersen nraise = 1 runs, the training data among
+          them, sample configurations at about half of tempw; the training
+          pool averages 142 K (ADR-0008 notes 2026-12-16 and 2026-12-17).
 
 The SLURM account, scratch folder and pseudopotential folder are not written
 into any file here; ``submit.sh`` reads them from the bundle's ``config.env``.
@@ -31,11 +37,14 @@ Usage
     python3 src/mlpdft/utils/make_qe_campaign.py --stage cutoff ...
     python3 src/mlpdft/utils/make_qe_campaign.py --stage replicas \
         --env bulk_LiF --thermostat andersen --seeds 103 104 105 106 ...
+    python3 src/mlpdft/utils/make_qe_campaign.py --stage replicas \
+        --env bulk_LiF --thermostat svr --tempw 142 --seeds 108 109 ...
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import shutil
 from pathlib import Path
 
@@ -202,10 +211,11 @@ def write_md_job(folder: Path, *, env: str, prefix: str, thermostat: str, seed: 
         raise SystemExit(f"no ideal starting structure defined for {env}")
     cell, species, ideal = read_ideal_input(Path(ARGS.dataset_root) / spec["ideal_input"])
     hours = int(np.ceil(nstep * spec["s_per_md_step"] * 1.5 / 3600)) + 2
+    sigma = SIGMA_DISPLACEMENT * math.sqrt(MD["tempw"] / 300.0)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "pw.in").write_text(pw_input(
         env=env, calculation="md", prefix=prefix, cell=cell, species=species,
-        positions=displaced(ideal, seed), thermostat=thermostat, nstep=nstep,
+        positions=displaced(ideal, seed, sigma), thermostat=thermostat, nstep=nstep,
         max_seconds=(hours - 1) * 3600))
     body = [
         "# A restart (restart_mode = 'restart' in pw.in) writes pw.restart<N>.out,",
@@ -216,7 +226,7 @@ def write_md_job(folder: Path, *, env: str, prefix: str, thermostat: str, seed: 
     ]
     (folder / "job.sbatch").write_text(job_script(name=prefix, hours=hours, body=body))
     return {"job": folder.name, "env": env, "thermostat": thermostat, "seed": seed,
-            "nstep": nstep, "hours": hours}
+            "nstep": nstep, "hours": hours, "tempw": MD["tempw"], "sigma_displacement": sigma}
 
 
 # -------------------------------------------------------------------- stages
@@ -291,10 +301,17 @@ def stage_pilot(root: Path) -> list[dict]:
     ]
 
 
+def replica_folder() -> str:
+    if ARGS.tempw == 300.0:
+        return f"stage3_replicas_{ARGS.env}"
+    return f"stage5_replicas_{ARGS.env}_{ARGS.tempw:g}K"
+
+
 def stage_replicas(root: Path) -> list[dict]:
-    stage = root / f"stage3_replicas_{ARGS.env}"
+    stage = root / replica_folder()
+    tag = "rep" if ARGS.tempw == 300.0 else f"rep{ARGS.tempw:g}"
     return [write_md_job(stage / f"{ARGS.env}_{ARGS.thermostat}_s{seed}", env=ARGS.env,
-                         prefix=f"rep_{ARGS.env}_s{seed}", thermostat=ARGS.thermostat,
+                         prefix=f"{tag}_{ARGS.env}_s{seed}", thermostat=ARGS.thermostat,
                          seed=seed, nstep=ARGS.nstep) for seed in ARGS.seeds]
 
 
@@ -453,13 +470,18 @@ def main() -> None:
     ap.add_argument("--env", choices=list(ENVS), default="bulk_LiF")
     ap.add_argument("--thermostat", choices=["andersen", "svr"], default=None)
     ap.add_argument("--seeds", type=int, nargs="+", default=[])
+    ap.add_argument("--tempw", type=float, default=300.0,
+                    help="replica temperature in K; not 300 writes a stage 5 folder")
     ap.add_argument("--clean", action="store_true", help="remove the stage folder first")
     ARGS = ap.parse_args()
     if ARGS.stage == "replicas" and (ARGS.thermostat is None or not ARGS.seeds):
         ap.error("--stage replicas needs --thermostat and --seeds")
+    if ARGS.stage != "replicas" and ARGS.tempw != 300.0:
+        ap.error("--tempw applies to --stage replicas only")
+    MD["tempw"] = ARGS.tempw
     write_bundle_files(ARGS.out)
     folder = {"pilot": "stage1_pilot", "cutoff": "stage2_cutoff",
-              "replicas": f"stage3_replicas_{ARGS.env}"}[ARGS.stage]
+              "replicas": replica_folder() if ARGS.stage == "replicas" else None}[ARGS.stage]
     if ARGS.clean and (ARGS.out / folder).exists():
         shutil.rmtree(ARGS.out / folder)
     rows = {"pilot": stage_pilot, "cutoff": stage_cutoff, "replicas": stage_replicas}[ARGS.stage](ARGS.out)
