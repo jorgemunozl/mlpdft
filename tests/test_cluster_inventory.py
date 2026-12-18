@@ -102,6 +102,26 @@ def test_gpu_node_states(tmp_path):
     assert item.status == "ok" and "screen failed: seed_124" in item.detail
 
 
+def test_node_run_on_runpod_is_read_from_the_mirror(tmp_path):
+    repo, root = make_repo(tmp_path), tmp_path / "out"
+    run = "r-l250"
+    ci.RUNPOD_NODES["L250-s1"] = run
+    try:
+        item = ci.gpu_node_item(repo, root, "L250-s1")
+        assert item.status == "missing" and item.fetch == f"run: sync-hf {run}"
+        node = root / ci.RUNPOD_DIR / run
+        for gid in ("zero-shot", "frozen-probe+llpr", "committee"):
+            (node / gid / "evaluation").mkdir(parents=True)
+            (node / gid / "evaluation" / "metrics.json").write_text("{}")
+        for seed in (123, 124):
+            (node / "committee" / f"independent_seed_{seed}").mkdir()
+        (node / "run.log").write_text("log\n")
+        item = ci.gpu_node_item(repo, root, "L250-s1")
+        assert item.status == "ok" and item.detail.startswith("RunPod run r-l250")
+    finally:
+        del ci.RUNPOD_NODES["L250-s1"]
+
+
 def test_smoke_and_restart_logs(tmp_path):
     repo, root = make_repo(tmp_path), tmp_path / "out"
     logs = root / ci.GPU_DIR / ci.SLURM_LOGS

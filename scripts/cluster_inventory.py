@@ -72,6 +72,9 @@ REPLICA_JOB = re.compile(r"stage3_replicas_bulk_LiF/bulk_LiF_\w+_s(\d+)$")
 REPLICA142_JOB = re.compile(r"stage5_replicas_bulk_LiF_142K/bulk_LiF_\w+_s(\d+)$")
 
 RUNPOD_DIR = "runpod-gpu"
+# Ladder nodes that ran on a rented GPU instead of the cluster: node -> run id in
+# the results repository, mirrored into runpod-gpu/ (PLAN.md, 2026-12-18).
+RUNPOD_NODES = {"L1000-s1": "a1184679-522d-4dd4-9164-e549b30254b2"}
 HF_FILES = "HF_FILES.json"
 LEGACY_DIR = "legacy"
 DATASET_SUMS = "dataset.sha256"
@@ -385,12 +388,17 @@ def gpu_node_item(repo: Path, root: Path, run_id: str) -> Item:
     env = parse_env(repo / NODES / f"{run_id}.env")
     groups = env.get("ARM_GROUPS", "").split()
     seeds = [s for s in env.get("SEEDS", "").split(",") if s]
-    node = root / GPU_DIR / run_id
-    fetch = (f"run_outputs/{run_id}/ on the cluster (train/ and run.log), or ask for "
+    rented = RUNPOD_NODES.get(run_id)
+    folder, zone = (RUNPOD_DIR, RUNPOD_TZ) if rented else (GPU_DIR, CLUSTER_TZ)
+    node = root / folder / (rented or run_id)
+    fetch = (f"run: sync-hf {rented}" if rented else
+             f"run_outputs/{run_id}/ on the cluster (train/ and run.log), or ask for "
              f"`bash scripts/upload_results.sh {run_id}` and then run sync-hf")
+    where = [f"RunPod run {rented[:8]}"] if rented else []
     if not node.is_dir():
-        return Item("GPU", run_id, "missing", f"{len(groups)} arm groups expected: {' '.join(groups)}", fetch)
-    parts, bad = [], 0
+        return Item("GPU", run_id, "missing",
+                    "; ".join(where + [f"{len(groups)} arm groups expected: {' '.join(groups)}"]), fetch)
+    parts, bad = list(where), 0
     for group in groups:
         gid = group.replace(",", "+")
         g = node / gid
@@ -418,9 +426,9 @@ def gpu_node_item(repo: Path, root: Path, run_id: str) -> Item:
     if status == "ok" and "no run.log" in parts:
         status = "warning"
     received = received_text(root, [(node / "run.log").relative_to(root).as_posix()]) \
-        or hf_received(root, GPU_DIR, run_id)
+        or hf_received(root, folder, rented or run_id)
     return Item("GPU", run_id, status, "; ".join(parts), fetch if bad else "",
-                ran=span_text(log_span([node / "run.log"]), CLUSTER_TZ), received=received)
+                ran=span_text(log_span([node / "run.log"]), zone), received=received)
 
 
 def smoke_items(repo: Path, root: Path) -> list[Item]:
@@ -691,7 +699,7 @@ def write_inventory(root: Path, items: list[Item], dataset: Path | None = None) 
         "",
     ]
     for section, title in (("QE", "QE campaign 2026-11 (`qe-campaign-2026-11/`)"),
-                           ("GPU", "GPU shift-ladder campaign, tag cluster-run-2 (`shift-ladder-gpu/`)"),
+                           ("GPU", "GPU shift-ladder campaign, tag cluster-run-3 (`shift-ladder-gpu/`)"),
                            ("RunPod", "GPU runs on RunPod, mirror of the results repository (`runpod-gpu/`)"),
                            ("Legacy", "Experiments before design C (`legacy/`)"),
                            ("Dataset", "Dataset, indexed in place (`dataset.sha256`)")):
