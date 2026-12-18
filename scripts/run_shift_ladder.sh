@@ -181,7 +181,7 @@ for group in "${groups[@]}"; do
     printf 'group %s: finished on an earlier attempt, kept\n' "$group"
     completed+=("$group")
     done_groups=$((done_groups + 1))
-    report "{\"step\":$done_groups}"
+    report "{\"phase\":\"train\",\"step\":$done_groups}"
     continue
   fi
   start=$SECONDS
@@ -226,7 +226,7 @@ for group in "${groups[@]}"; do
   done_groups=$((done_groups + 1))
   minutes=$(( (SECONDS - start + 30) / 60 ))
   timing "{\"kind\":\"group\",\"group\":\"$group\",\"seconds\":$((SECONDS - start)),\"status\":$status}"
-  report "{\"step\":$done_groups,\"m\":{\"train_minutes_total\":$(( SECONDS / 60 ))}}"
+  report "{\"phase\":\"train\",\"step\":$done_groups,\"m\":{\"train_minutes_total\":$(( SECONDS / 60 ))}}"
   report "{\"row\":\"timing\",\"m\":{\"arm_group\":\"$group\",\"minutes\":$minutes}}"
 done
 
