@@ -123,7 +123,8 @@ superseded_by: —
 > - Implementation: `uq_compare` takes up to 8 seeds, `uq_evaluate` scores
 >   subsets of 2, 3 and 4, the node files carry the new seeds and snapshot
 >   count; the cluster runs the tag `cluster-run-2`, which replaces
->   `cluster-run-1`. Before the primary analysis, `uq_inference` must accept
+>   `cluster-run-1` (replaced on 2026-12-18 by `cluster-run-3`, which adds the
+>   corrected reference energies of ADR-0008; `L1000-s1` moved to a rented A40). Before the primary analysis, `uq_inference` must accept
 >   the `@k4` variants.
 
 > **Revised 2026-12-10 (matched ensemble size in the primary family; its

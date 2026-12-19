@@ -56,20 +56,20 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 
 | Question | Why it is open | Next action |
 |---|---|---|
-| **Which reference energies?** Blocks the GPU nodes | Tested 2026-12-17: the 20 Ry values raise the force RMSE of a full fine-tune by 1.4 to 3.2 times on the four shifted sets and leave the time block unchanged ([ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md), result note 2026-12-17) | Owner confirms the shift of −3.08096 eV/atom for committee and snapshots; then the smoke check and `L1000-s1` |
+| Does member 123 of `L1000-s1` repeat the reference-energy test? | Shift of −3.08096 eV/atom decided 2026-12-17 and in all node files (tag `cluster-run-3`); smoke check passed 2026-12-17 ([ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md), result note 2026-12-17) | Read run `a1184679` (RunPod A40, started 2026-12-18 08:33 Peru) against the limits in its experiment |
 | Do the 142 K replicas sample the training pool's configurations? | Stage 5 not run yet | Submit stage 5; apply the match rule of [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
 | Is the frozen body or the head split the bottleneck? | Only the 1,000-label pipeline check exists (seed set 1) | Train the other nodes; compare probe, MHC and committee on the test replicas |
 | Does uncertainty improve acquisition? | Deferred to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)) | None for paper 1 |
 
 ## Next
 
-Updated 2026-12-17. The baseline trains on data that already exists (the
+Updated 2026-12-18. The baseline trains on data that already exists (the
 40 Ry training pool and the shift sets); only calibration and the
 in-distribution test wait for the replicas.
 
-1. Confirm the corrected reference energies (first row of the table above) and
-   add `--reference-energy-shift` to the node files. No training node starts
-   before that.
+1. `L1000-s1` (committee of five and snapshots, corrected reference energies)
+   runs on a rented A40 since 2026-12-18 08:33 Peru. The cluster's GPU wave 1
+   (three nodes) can start from the tag `cluster-run-3`.
 2. Baseline (1,000 labels, seed set 1): done 2026-12-03 and used as the
    pipeline check of ADR-0009 rule 10. Its committee and snapshot run are
    retrained at the new sizes in node `L1000-s1`.

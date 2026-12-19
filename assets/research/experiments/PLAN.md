@@ -110,15 +110,17 @@ shallow-nll results (pre-flight audit, 2026-12-10):
 | zero-shot, mhc | `baseline-1000-s1` | d4cad27 |
 | frozen-probe, llpr | `followup-1000-s1` | 14085fa |
 | shallow-nll | `shallow-mace-1000-s1` | 84d7ed9 |
-| committee (5 members), snapshots (4) | `L1000-s1` (cluster) | tag `cluster-run-2` |
+| committee (5 members), snapshots (4) | `a1184679-522d-4dd4-9164-e549b30254b2` (RunPod A40, node `L1000-s1`) | 1c69b28 (main 6b32c28 with the node's settings) |
 
 The 3-member committee and 3-snapshot run in `baseline-1000-s1` are
 superseded by node `L1000-s1` (ADR-0009, 2026-12-11).
 
-The cluster runs the tagged commit `cluster-run-2` (it replaces
-`cluster-run-1`): wave 1 is the three new rungs of seed set 1 and `L1000-s1`,
-wave 2 the other eight nodes after the wave-1 convergence screens are read
-(`assets/runs/run_shift_ladder_slurm.md`).
+The cluster runs the tagged commit `cluster-run-3` (it replaces
+`cluster-run-2` and adds the corrected reference energies of ADR-0008, result
+note 2026-12-17): wave 1 is the three new rungs of seed set 1, wave 2 the other
+eight nodes after the wave-1 convergence screens are read
+(`assets/runs/run_shift_ladder_slurm.md`). `L1000-s1` runs on a rented A40
+from 2026-12-18.
 
 ## Evaluation
 
