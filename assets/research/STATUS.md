@@ -56,7 +56,7 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 
 | Question | Why it is open | Next action |
 |---|---|---|
-| Does the `L1000-s1` snapshot run pass rule 2? | Run `a1184679` (2026-12-18): committee of five passes rules 1 and the reference-energy repeat; the last snapshot member is 5.4 % better than the one before on `test_timeblock` (limit 5 %) | Repeat the snapshot run with a second burn-in cycle (1.7 h on an A40, about 1 USD), or wait for the replica test set, the reference set rule 2 names |
+| Does the `L1000-s1` snapshot run pass rule 2? | Run `a1184679` (2026-12-18, one burn-in cycle) fails by 0.4 points: 5.4 % on `test_timeblock`, limit 5 %. The repeat with two burn-in cycles, run `ea7fedf3` (2026-12-19), fails by 0.2 points: members 2.263, 2.180, 2.241, 2.129 meV/Å, 5.2 %. The two runs are not bit-reproducible on the GPU, and members at the same epoch differ by 3.4–5.6 % between them, so the last-pair test sits at noise level. On the far sets every cycle makes the members worse: Li metal 13.1 → 27.0 meV/Å from epoch 33 to 101, F-doped Li 24.3 → 35.2 | User's call: amend rule 2 to a trend test before the other 11 nodes run (recommended), or a third burn-in cycle (about 1.2 USD) |
 | Do the 142 K replicas sample the training pool's configurations? | Stage 5 not run yet | Submit stage 5; apply the match rule of [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
 | Is the frozen body or the head split the bottleneck? | Only the 1,000-label pipeline check exists (seed set 1) | Train the other nodes; compare probe, MHC and committee on the test replicas |
 | Does uncertainty improve acquisition? | Deferred to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)) | None for paper 1 |
@@ -69,8 +69,10 @@ in-distribution test wait for the replicas.
 
 1. `L1000-s1` ran on a rented A40 on 2026-12-18 (run `a1184679`, outputs in
    `cluster_outputs/runpod-gpu/`). Its committee of five stands; its snapshot
-   run fails rule 2 by 0.4 points (first row of the table above). The cluster's
-   GPU wave 1 (three nodes) can start from the tag `cluster-run-3`.
+   run fails rule 2 by 0.4 points, and its repeat with a second burn-in cycle
+   (run `ea7fedf3`, 2026-12-19) fails by 0.2 points (first row of the table
+   above). The cluster's GPU wave 1 (three nodes) can start from the tag
+   `cluster-run-3`.
 2. Baseline (1,000 labels, seed set 1): done 2026-12-03 and used as the
    pipeline check of ADR-0009 rule 10. Its committee and snapshot run are
    retrained at the new sizes in node `L1000-s1`.
