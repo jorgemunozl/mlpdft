@@ -9,6 +9,16 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Note 2026-12-19 (reference set of rules 2 and 3, from the second manuscript
+> review).** Rules 2 (snapshot members) and 3 (convergence control) decide
+> training budgets, yet their "in-distribution reference set" was the replica
+> test set once it exists, which would let test frames shape the models and
+> contradicts rule 1 (no test or shift frame is used to fit anything). They now
+> read the calibration replicas; the time-block set still stands in until the
+> replicas exist, so every verdict made so far is unchanged. Made before any
+> replica exists. The calibration replicas already fit the rescaling, so no new
+> set is spent. `uq_evaluate` writes the calibration set as `id_reference_set`.
+
 > **Revised 2026-12-17 (implementation choices and descriptive additions from
 > the manuscript review).** Made before any number on a replica exists. No rule, metric, threshold
 > or primary comparison changes.

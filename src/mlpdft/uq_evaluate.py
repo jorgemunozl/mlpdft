@@ -510,16 +510,21 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
     eval_sets = {name: s for name, s in sets.items() if s["role"] not in ("train", "monitor")}
     calibration = next((n for n, s in eval_sets.items() if s["role"] == "calibration"), None)
     id_test = next((n for n, s in eval_sets.items() if s["role"] == "test"), None)
-    id_note = "replica test set"
     if id_test is None and "test_timeblock" in eval_sets:
-        id_test, id_note = "test_timeblock", "time-block holdout (replicas not yet available)"
+        id_test = "test_timeblock"
+    # Rules 2 and 3 of ADR-0009 decide training budgets, so they read the calibration
+    # replicas and never the test replicas; the time-block set stands in until the
+    # replicas exist (ADR-0009 note 2026-12-19).
+    id_reference, id_note = calibration, "calibration replicas"
+    if id_reference is None and "test_timeblock" in eval_sets:
+        id_reference, id_note = "test_timeblock", "time-block holdout (replicas not yet available)"
 
     frames = {name: read(dataset_dir / f"{name}.extxyz", index=":") for name in eval_sets}
     if max_frames:  # evenly spaced subset per set (cheap smoke runs)
         frames = {name: [fr[i] for i in np.unique(np.linspace(0, len(fr) - 1, max_frames).round().astype(int))]
                   if len(fr) > max_frames else fr for name, fr in frames.items()}
     out_dir = run_dir / "evaluation"
-    report: dict = {"calibration_set": calibration, "id_reference_set": id_test, "id_reference_note": id_note,
+    report: dict = {"calibration_set": calibration, "id_reference_set": id_reference, "id_reference_note": id_note,
                     "conformal_target": target, "dtype": dtype, "arms": {}}
     if subsets:
         report["subset_sizes"] = list(SUBSET_SIZES)

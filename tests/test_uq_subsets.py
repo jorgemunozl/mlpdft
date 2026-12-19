@@ -178,8 +178,12 @@ class SubsetVariantsTest(unittest.TestCase):
         full = {n: a for n, a in report["arms"].items() if "variant_of" not in a}
         self.assertEqual(sorted(full), sorted(golden["arms"]))
         assert_close_tree(self, json.loads(json.dumps(full)), golden["arms"], "arms")
-        for key in ("calibration_set", "id_reference_set", "id_reference_note", "conformal_target", "dtype"):
+        for key in ("calibration_set", "conformal_target", "dtype"):
             self.assertEqual(report[key], golden[key])
+        # Changed on purpose since 601255e: rules 2 and 3 read the calibration replicas
+        # (ADR-0009 note 2026-12-19); the metrics themselves are unchanged.
+        self.assertEqual((report["id_reference_set"], report["id_reference_note"]),
+                         (golden["calibration_set"], "calibration replicas"))
         self.assertEqual(json.dumps(off["arms"], sort_keys=True), json.dumps(full, sort_keys=True))
         self.assertNotIn("subset_sizes", off)
 

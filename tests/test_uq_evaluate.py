@@ -60,6 +60,8 @@ class EvaluateTests(unittest.TestCase):
             report = uq_evaluate.evaluate(run, data, device="cpu", dtype="float64", block_steps=100,
                                           n_boot=50, target=0.9, predictor=mock)
             ens = report["arms"]["ens"]
+            # Training-budget rules never read the test replicas (ADR-0009 note 2026-12-19).
+            self.assertEqual(report["id_reference_set"], "cal_replicas")
             self.assertAlmostEqual(ens["alpha"], 2.0, delta=0.15)
             test_row = ens["sets"]["test_replicas"]
             self.assertEqual(test_row["blocks"], "replica")

@@ -47,8 +47,8 @@ cycle. The rules, fixed before any design-C result:
 The rule-3 verdict (``--control``) compares the control's member with the
 original's first member on the in-distribution reference set that
 ``mlpdft.uq_evaluate`` names in ``metrics.json`` (``id_reference_set``, the set
-rule 2 uses: the replica test set, or ``test_timeblock`` until the replicas
-exist), reading each from ``diversity.member_rmse[0]``. A committee's control is
+rule 2 uses: the calibration replicas, never the test replicas, or
+``test_timeblock`` until the replicas exist; ADR-0009 note 2026-12-19), reading each from ``diversity.member_rmse[0]``. A committee's control is
 trained with ``uq_compare --first-member-only``, so its one member is the
 original's first (the same seed, bootstrap draw and name); the two runs must
 name the same reference set and, where their ``arms_manifest.json`` is found,
