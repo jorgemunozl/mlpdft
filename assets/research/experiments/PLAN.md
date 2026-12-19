@@ -120,8 +120,10 @@ snapshot run with two burn-in cycles, `ea7fedf3-2581-4eec-b860-40334c6f1834`
 
 The cluster runs the tagged commit `cluster-run-3` (it replaces
 `cluster-run-2` and adds the corrected reference energies of ADR-0008, result
-note 2026-12-17): wave 1 is the three new rungs of seed set 1, wave 2 the other
-eight nodes after the wave-1 convergence screens are read
+note 2026-12-17): the 11 nodes are submitted together (2026-12-19; until then
+wave 1 was the three new rungs of seed set 1 and wave 2 waited for their
+convergence screens). A seed-set-1 control that fails ADR-0009 rule 3 then
+repeats only that arm group in seed sets 2 and 3 at that rung
 (`assets/runs/run_shift_ladder_slurm.md`). `L1000-s1` runs on a rented A40
 from 2026-12-18. The pods of `cluster-run-3` print rule 2 as first written; the
 amended rule is applied to the downloaded outputs with the current

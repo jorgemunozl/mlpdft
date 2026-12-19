@@ -72,8 +72,9 @@ in-distribution test wait for the replicas.
    second burn-in cycle (run `ea7fedf3`, 2026-12-19) by 0.2 points. Same-epoch
    members of the two runs differ by up to 5.6 %, so rule 2 was amended on
    2026-12-19 to a fitted trend over the four members (ADR-0009 amendment of
-   that date). Both runs pass it; the node keeps `a1184679`. The cluster's GPU
-   wave 1 (three nodes) can start from the tag `cluster-run-3`; its pods print
+   that date). Both runs pass it; the node keeps `a1184679`. The cluster's 11
+   GPU nodes can all be submitted together from the tag `cluster-run-3`
+   (waves merged 2026-12-19); its pods print
    the old rule-2 line, so rule 2 is applied here with
    `python -m mlpdft.convergence_check --run-dir <node>/train/<group>`.
 2. Baseline (1,000 labels, seed set 1): done 2026-12-03 and used as the

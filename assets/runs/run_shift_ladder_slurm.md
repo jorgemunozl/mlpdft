@@ -11,7 +11,7 @@ These are graphics processing unit (GPU) jobs for the SLURM job scheduler, one
 GPU per job:
 - 1 setup check (a minute or two, no training);
 - 1 smoke check (about 30 min), plus a 2-minute restart check;
-- 11 ladder jobs on an A40, in two waves: 3 first, then 8, each about 13.5 h.
+- 11 ladder jobs on an A40, submitted together, each about 13.5 h.
 
 The two checks at 1,000 labels (`shallow-mace-1000-s1`, `forcefirst-1000-s1`)
 already ran on rented GPUs on 2026-12-05 and passed, and node `L1000-s1` runs
@@ -115,12 +115,7 @@ or requeued job resumes instead of starting over. The new log must say
 `failed: none` within a few minutes. If either check does not pass, send me
 the log before going on.
 
-## 6. Wave 1: three jobs (about 14 h)
-
-One node at each label count that has not been run yet. They show whether the
-training budgets converge at 250, 500 and 1,536 labels before the other eight
-nodes are spent on them. `L1000-s1` is not in this wave: it runs on a rented
-A40.
+## 6. The 11 ladder jobs (about 14 h each), submitted together
 
 ```bash
 sub() {  # sub <run id>
@@ -128,23 +123,29 @@ sub() {  # sub <run id>
     --export=ALL,NODE_ENV=configs/shift_ladder/nodes/$1.env,RUN_ID=$1 \
     scripts/slurm_shift_ladder.sbatch
 }
-for n in L250-s1 L500-s1 L1536-s1; do sub "$n"; done
+for n in L250-s1 L500-s1 L1536-s1 \
+         L250-s2 L250-s3 L500-s2 L500-s3 L1000-s2 L1000-s3 L1536-s2 L1536-s3; do
+  sub "$n"
+done
 ```
 
-When each job ends, upload it (step 8) and tell me. I read the results and the
-convergence screens within a day. If a screen fails, I send you a setting to
-change before wave 2, so the remaining jobs do not repeat the problem.
+The jobs are independent. `L1000-s1` is not among them: it ran on a rented
+A40 on 2026-12-18. Expected time on an A40: about 13.5 h for each node. A job
+stops starting new steps 30 min before its time limit, and every step finished
+by then is already saved under `run_outputs/<run id>/train`.
 
-## 7. Wave 2: the other eight nodes (after my go-ahead)
+If your queue limits how many jobs you may have at once, submit the three of
+seed set 1 first (`L250-s1 L500-s1 L1536-s1`): their convergence checks are
+the ones that could ask for extra jobs (step 7).
 
-```bash
-for n in L250-s2 L250-s3 L500-s2 L500-s3 L1000-s2 L1000-s3 L1536-s2 L1536-s3; do sub "$n"; done
-```
+## 7. Possible extra jobs, after I read the checks
 
-The jobs are independent; submit them all at once. Expected time on an A40:
-about 13.5 h for each node. A job stops starting new steps 30 min before its
-time limit, and every step finished by then is already saved under
-`run_outputs/<run id>/train`.
+When each job ends, upload it (step 8) and tell me. I read its convergence
+checks within a day. If a model of seed set 1 is still improving at the end of
+its budget, I may ask for one more job: that model again with twice the
+epochs. Only if this longer run is clearly more accurate do I ask you to rerun
+that one arm group in seed sets 2 and 3 at the same label count, as shown under
+"If a job stops early". At 1,000 labels every model passed these checks.
 
 ## 8. Upload each node when it ends
 
