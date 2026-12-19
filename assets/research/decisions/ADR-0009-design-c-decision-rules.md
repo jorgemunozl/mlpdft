@@ -9,6 +9,41 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Amendment 2026-12-19 (rule 2, after two failures in `L1000-s1`).** Unlike
+> the notes below, this change was made after seeing results: the snapshot run
+> of node `L1000-s1` failed rule 2 twice. It was made before any other node or
+> any replica result exists, so the other 11 nodes are judged by a rule fixed
+> in advance, and the paper's record of changes reports it.
+> - **What failed.** Run `a1184679` (one burn-in cycle): the last member was
+>   5.4 % better than the previous one on `test_timeblock`. Its repeat with two
+>   burn-in cycles, run `ea7fedf3`: 5.2 %. The limit was 5 %.
+> - **Why the old test cannot work.** Training on the GPU is not
+>   bit-reproducible: the two runs share seed, frames and schedule, yet differ
+>   from epoch 0. Members at the same epoch differ between them by −5.6, −3.4
+>   and +4.7 % (epochs 50, 67, 84), so one member's RMSE carries about 3.3 %
+>   of noise and the difference of two members about 4.7 %, the size of the
+>   limit. The members go up and down rather than falling: 2.166, 2.397,
+>   2.257, 2.141 and 2.263, 2.180, 2.241, 2.129 meV/Å.
+> - **New rule 2.** Fit a least-squares line to the kept members' force RMSE
+>   on the in-distribution reference set against their cycle index. The run
+>   fails if the line falls by more than 3 % per cycle of the members' mean
+>   RMSE, about twice the slope's standard error under that noise
+>   (3.3 %/√5 ≈ 1.5 %). The consequence of a failure is unchanged, and the
+>   fall between the last two members is still reported
+>   (`src/mlpdft/convergence_check.py`).
+> - **Verdict.** Both runs pass, at 1.0 and 1.5 % per cycle. The node keeps the
+>   recipe of every other node, one burn-in cycle, so its snapshot run is
+>   `a1184679`; `ea7fedf3` is reported as a repeat in the supplement.
+> - **Descriptive, used in no verdict.** On the far sets every cycle makes the
+>   members worse: Li metal 13.1 → 27.0 meV/Å from epoch 33 to 101, F-doped Li
+>   24.3 → 35.2. Same-epoch members of the two runs agree there within 4.1 %,
+>   so this trend is reproducible, unlike the in-distribution differences.
+>   The ensemble with two burn-in cycles has force RMSE 2.19, 2.77, 30.06,
+>   19.79 and 97.20 meV/Å (time block, bulk NPT, F-doped Li, Li metal,
+>   interface) against 2.21, 2.73, 27.61, 15.72 and 94.01 with one. Extra
+>   burn-in would therefore penalise snapshots on the far sets, and part of the
+>   snapshot spread there comes from this training trend.
+
 > **Note 2026-12-19 (reference set of rules 2 and 3, from the second manuscript
 > review).** Rules 2 (snapshot members) and 3 (convergence control) decide
 > training budgets, yet their "in-distribution reference set" was the replica
@@ -386,9 +421,10 @@ it touches is then labelled exploratory.
        quarter by at most 10 % (for the shallow ensemble, its NLL may fall by
        at most 0.05 nats per force component); the snapshot run is screened
        on its last cycle;
-     - *snapshot members*: on the in-distribution reference set, the last
-       member's force RMSE may be at most 5 % below the previous member's;
-       otherwise the run is repeated with one more burn-in cycle;
+     - *snapshot members* (amended 2026-12-19, see the note at the top): on
+       the in-distribution reference set, a least-squares line through the
+       kept members' force RMSE may fall by at most 3 % per cycle of their
+       mean; otherwise the run is repeated with one more burn-in cycle;
      - *control*: an arm that fails the screen is retrained once per rung, in
        seed set 1, with twice the epochs (for the committee, its first
        member only). It fails only if the control's force RMSE on the

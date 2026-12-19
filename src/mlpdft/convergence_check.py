@@ -29,10 +29,16 @@ cycle. The rules, fixed before any design-C result:
    With ``--shallow-warmup-trainer mace`` the warm-up is its own MACE run
    (``shallow_nll_warmup``) and gets the same 10 % screen as any MACE
    fine-tune.
-2. **Snapshot members, on held-out frames.** The last member's force RMSE on
-   the in-distribution reference set may be at most 5 % below the previous
-   member's. A larger fall means the convergence trend of exp-02 survived the
-   burn-in, and the run is repeated with one more burn-in cycle.
+2. **Snapshot members, on held-out frames** (amended 2026-12-19, ADR-0009
+   note of that date). A least-squares line is fitted to the kept members'
+   force RMSE on the in-distribution reference set against their cycle index;
+   its slope, relative to the members' mean RMSE, may fall by at most 3 % per
+   cycle. A steeper fall means the convergence trend of exp-02 survived the
+   burn-in, and the run is repeated with one more burn-in cycle. The rule
+   first compared only the last two members, with a 5 % limit; two runs of
+   the same node and seed then showed that one member's RMSE varies by up to
+   5.6 % between identical runs on the GPU, so that test sat at noise level.
+   The fall between the last two members is still reported.
 3. **Control, for an arm that fails the screen.** One control per arm and
    rung, in seed set 1: the arm is retrained with twice the epochs (for the
    committee, only its first member). It fails only if the control's force
@@ -73,7 +79,8 @@ import numpy as np
 
 LOSS_FALL_MAX = 0.10       # rule 1, squared-error losses: relative fall, third to last quarter
 NLL_FALL_MAX = 0.05        # rule 1, shallow ensemble: nats per force component
-MEMBER_FALL_MAX = 0.05     # rule 2: last snapshot member versus the previous one, held out
+MEMBER_SLOPE_MAX = 0.03    # rule 2 (amended 2026-12-19): fitted fall of the kept members' held-out
+                           # force RMSE per cycle, relative to their mean
 CONTROL_GAIN_MAX = 0.05    # rule 3: held-out gain allowed from doubling the budget
 SNAPSHOT_ARM = "snapshots"  # arm name in metrics.json; its model directory is warm_snapshots
 
@@ -115,7 +122,13 @@ def quarter_fall(losses: np.ndarray, relative: bool = True) -> dict:
 
 
 def snapshot_member_trend(metrics: dict) -> dict | None:
-    """Held-out force RMSE of the last two snapshot members (rule 2), or None if not evaluated."""
+    """Rule 2: trend of the snapshot members' held-out force RMSE, or None if not evaluated.
+
+    ``fall_per_cycle`` is minus the least-squares slope of member RMSE against
+    cycle index, divided by the members' mean RMSE; positive means later
+    members are better. ``last_pair_fall`` is the old two-member measure,
+    (previous - last) / last, kept as a description only.
+    """
     reference = metrics.get("id_reference_set")
     arm = metrics.get("arms", {}).get(SNAPSHOT_ARM)
     if reference is None or arm is None:
@@ -123,10 +136,13 @@ def snapshot_member_trend(metrics: dict) -> dict | None:
     member_rmse = arm.get("sets", {}).get(reference, {}).get("diversity", {}).get("member_rmse")
     if not member_rmse or len(member_rmse) < 2:
         return None
-    previous, last = float(member_rmse[-2]), float(member_rmse[-1])
-    fall = (previous - last) / last
-    return {"set": reference, "member_rmse": [float(v) for v in member_rmse],
-            "fall": fall, "passed": fall <= MEMBER_FALL_MAX}
+    rmse = np.asarray(member_rmse, dtype=float)
+    slope = float(np.polyfit(np.arange(rmse.size), rmse, 1)[0])
+    fall_per_cycle = -slope / float(rmse.mean())
+    last_pair_fall = float((rmse[-2] - rmse[-1]) / rmse[-1])
+    return {"set": reference, "member_rmse": rmse.tolist(),
+            "fall_per_cycle": fall_per_cycle, "limit": MEMBER_SLOPE_MAX,
+            "last_pair_fall": last_pair_fall, "passed": fall_per_cycle <= MEMBER_SLOPE_MAX}
 
 
 def check_run(run_root: Path) -> dict:
@@ -305,7 +321,8 @@ def main() -> None:
                       f"{'pass' if w['screen_passed'] else 'still falling'}")
         if "snapshot_members" in result:
             s = result["snapshot_members"]
-            print(f"  snapshot members on {s['set']}: last two fall {100 * s['fall']:+.1f} %  "
+            print(f"  snapshot members on {s['set']}: fitted fall {100 * s['fall_per_cycle']:+.1f} % per cycle "
+                  f"(limit {100 * s['limit']:.0f} %; last two {100 * s['last_pair_fall']:+.1f} %)  "
                   f"{'pass' if s['passed'] else 'fail: add a burn-in cycle (rule 2)'}")
     if args.json:
         args.json.write_text(json.dumps(results, indent=2), encoding="utf-8")
