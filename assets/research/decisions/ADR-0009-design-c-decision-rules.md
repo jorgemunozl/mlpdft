@@ -9,6 +9,95 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Note 2026-12-19 (σ floor and exploratory baselines).** Made before any
+> replica result exists. No rule, metric, threshold or primary comparison
+> changes; the baselines below are descriptive, labelled exploratory and used
+> in no verdict.
+> - **σ floor.** Every metric that divides by σ (Gaussian NLL, the α fit, the
+>   miscalibration area, the conformal score) or compares an error with a
+>   multiple of σ (coverage) uses max(σ, 10⁻⁹ eV/Å)
+>   (`uq_metrics.SIGMA_FLOOR`). In run `a1184679` the 2-member subsets have a
+>   few force components where both members predict the same float32 number,
+>   so σ = 0 and `nll_raw` was NaN for `committee@k2` and `snapshots@k2` on
+>   the time-block, bulk NPT and Li-metal sets. Two float32 numbers that differ
+>   are at least one spacing apart (2⁻²⁸ eV/Å = 3.7·10⁻⁹ for a component of
+>   0.031 eV/Å or more), and k ≤ 5 members of which one is a spacing away have
+>   σ = spacing/√k ≥ 1.7·10⁻⁹ eV/Å, so below 10⁻⁹ eV/Å a spread is zero to
+>   float32 resolution. The smallest non-zero σ in `a1184679` is
+>   1.3·10⁻⁹ eV/Å (two members one spacing apart on a 0.016–0.031 eV/Å
+>   component), so the floor raises only the σ that were exactly 0: 13, 25
+>   and 2 components of `committee@k2` (time block, bulk NPT, Li metal; over
+>   its 10 pairs), 3 and 4 of `snapshots@k2` (time block, bulk NPT), none
+>   elsewhere. Recomputed from the saved arrays (35 arm and set rows: point
+>   metrics, interval bounds, α, conformal q, AUROC), 918 of the 924 values
+>   that were finite are unchanged bit for bit; the other 6 are interval
+>   bounds of an `nll_raw` whose point value was NaN, taken before only from
+>   the bootstrap draws that missed the zero-σ frames. The NLL-fitted α of a 2-member subset stays
+>   dominated by its near-zero spreads, floor or not (most lie above float32
+>   resolution: hundreds of components per set have σ < 10⁻⁶ eV/Å).
+> - **Rule 1 stays visible.** NaN and inf pass through the floor. Each row of
+>   `metrics.json` reports `sigma_floor` (`n_floored`, `n_zero`,
+>   `n_nonfinite`; for subsets summed over them, with `n_floored_subsets`), and
+>   each ensemble row `member_check` (member pairs identical on every
+>   component). Non-finite σ and identical members are printed as warnings.
+> - **Exploratory baselines** (a referee's request): (a) σ = c·|F_pred| per
+>   atom from the committee's mean force, c fitted by NLL on the calibration
+>   set, scored with the evaluator's ranking, calibration and AUROC metrics;
+>   (b) the per-frame SOAP distance to the training pool (settings of
+>   mlpdft-paper `figs/fig_distance.py`) as a shift detector, its AUROC
+>   computed as for σ (`src/mlpdft/exploratory_baselines.py`); (c) LLPR fitted
+>   on the committee's first member, a full fine-tune, with the recipe of the
+>   `llpr` arm (`uq_evaluate --llpr-full-finetune`, variant `llpr-full` of the
+>   committee, not pooled by `uq_inference`), for the evaluation-only rerun of
+>   every node. The dry runs of (a) and (b) on `a1184679` fit c on the
+>   time-block set because no calibration replica exists; they are pipeline
+>   checks under rule 10.
+
+> **Amendment 2026-12-19 (rule 2, after two failures in `L1000-s1`).** Unlike
+> the notes below, this change was made after seeing results: the snapshot run
+> of node `L1000-s1` failed rule 2 twice. It was made before any other node or
+> any replica result exists, so the other 11 nodes are judged by a rule fixed
+> in advance, and the paper's record of changes reports it.
+> - **What failed.** Run `a1184679` (one burn-in cycle): the last member was
+>   5.4 % better than the previous one on `test_timeblock`. Its repeat with two
+>   burn-in cycles, run `ea7fedf3`: 5.2 %. The limit was 5 %.
+> - **Why the old test cannot work.** Training on the GPU is not
+>   bit-reproducible: the two runs share seed, frames and schedule, yet differ
+>   from epoch 0. Members at the same epoch differ between them by −5.6, −3.4
+>   and +4.7 % (epochs 50, 67, 84), so one member's RMSE carries about 3.3 %
+>   of noise and the difference of two members about 4.7 %, the size of the
+>   limit. The members go up and down rather than falling: 2.166, 2.397,
+>   2.257, 2.141 and 2.263, 2.180, 2.241, 2.129 meV/Å.
+> - **New rule 2.** Fit a least-squares line to the kept members' force RMSE
+>   on the in-distribution reference set against their cycle index. The run
+>   fails if the line falls by more than 3 % per cycle of the members' mean
+>   RMSE, about twice the slope's standard error under that noise
+>   (3.3 %/√5 ≈ 1.5 %). The consequence of a failure is unchanged, and the
+>   fall between the last two members is still reported
+>   (`src/mlpdft/convergence_check.py`).
+> - **Verdict.** Both runs pass, at 1.0 and 1.5 % per cycle. The node keeps the
+>   recipe of every other node, one burn-in cycle, so its snapshot run is
+>   `a1184679`; `ea7fedf3` is reported as a repeat in the supplement.
+> - **Descriptive, used in no verdict.** On the far sets every cycle makes the
+>   members worse: Li metal 13.1 → 27.0 meV/Å from epoch 33 to 101, F-doped Li
+>   24.3 → 35.2. Same-epoch members of the two runs agree there within 4.1 %,
+>   so this trend is reproducible, unlike the in-distribution differences.
+>   The ensemble with two burn-in cycles has force RMSE 2.19, 2.77, 30.06,
+>   19.79 and 97.20 meV/Å (time block, bulk NPT, F-doped Li, Li metal,
+>   interface) against 2.21, 2.73, 27.61, 15.72 and 94.01 with one. Extra
+>   burn-in would therefore penalise snapshots on the far sets, and part of the
+>   snapshot spread there comes from this training trend.
+
+> **Note 2026-12-19 (reference set of rules 2 and 3, from the second manuscript
+> review).** Rules 2 (snapshot members) and 3 (convergence control) decide
+> training budgets, yet their "in-distribution reference set" was the replica
+> test set once it exists, which would let test frames shape the models and
+> contradicts rule 1 (no test or shift frame is used to fit anything). They now
+> read the calibration replicas; the time-block set still stands in until the
+> replicas exist, so every verdict made so far is unchanged. Made before any
+> replica exists. The calibration replicas already fit the rescaling, so no new
+> set is spent. `uq_evaluate` writes the calibration set as `id_reference_set`.
+
 > **Revised 2026-12-17 (implementation choices and descriptive additions from
 > the manuscript review).** Made before any number on a replica exists. No rule, metric, threshold
 > or primary comparison changes.
@@ -123,7 +212,8 @@ superseded_by: —
 > - Implementation: `uq_compare` takes up to 8 seeds, `uq_evaluate` scores
 >   subsets of 2, 3 and 4, the node files carry the new seeds and snapshot
 >   count; the cluster runs the tag `cluster-run-2`, which replaces
->   `cluster-run-1`. Before the primary analysis, `uq_inference` must accept
+>   `cluster-run-1` (replaced on 2026-12-18 by `cluster-run-3`, which adds the
+>   corrected reference energies of ADR-0008; `L1000-s1` moved to a rented A40). Before the primary analysis, `uq_inference` must accept
 >   the `@k4` variants.
 
 > **Revised 2026-12-10 (matched ensemble size in the primary family; its
@@ -375,9 +465,10 @@ it touches is then labelled exploratory.
        quarter by at most 10 % (for the shallow ensemble, its NLL may fall by
        at most 0.05 nats per force component); the snapshot run is screened
        on its last cycle;
-     - *snapshot members*: on the in-distribution reference set, the last
-       member's force RMSE may be at most 5 % below the previous member's;
-       otherwise the run is repeated with one more burn-in cycle;
+     - *snapshot members* (amended 2026-12-19, see the note at the top): on
+       the in-distribution reference set, a least-squares line through the
+       kept members' force RMSE may fall by at most 3 % per cycle of their
+       mean; otherwise the run is repeated with one more burn-in cycle;
      - *control*: an arm that fails the screen is retrained once per rung, in
        seed set 1, with twice the epochs (for the committee, its first
        member only). It fails only if the control's force RMSE on the

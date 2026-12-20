@@ -48,7 +48,7 @@ class ConvergenceCheckTests(unittest.TestCase):
                 "\n".join(json.dumps(r) for r in shallow) + "\n")
             metrics = {"id_reference_set": "test_timeblock",
                        "arms": {"snapshots": {"sets": {"test_timeblock": {
-                           "diversity": {"member_rmse": [0.030, 0.0262, 0.0250]}}}}}}
+                           "diversity": {"member_rmse": [0.0262, 0.0250, 0.0262, 0.0250]}}}}}}
             (root / "evaluation").mkdir()
             (root / "evaluation" / "metrics.json").write_text(json.dumps(metrics))
 
@@ -64,7 +64,8 @@ class ConvergenceCheckTests(unittest.TestCase):
             self.assertTrue(models["shallow_nll"]["warmup"]["screen_passed"])
             self.assertFalse(result["screen_passed"])
             trend = result["snapshot_members"]
-            self.assertAlmostEqual(trend["fall"], 0.048)
+            self.assertAlmostEqual(trend["last_pair_fall"], 0.048)
+            self.assertAlmostEqual(trend["fall_per_cycle"], 0.00024 / 0.0256)
             self.assertTrue(trend["passed"])
 
     def test_shallow_fails_when_its_warm_up_is_still_falling(self):
@@ -85,11 +86,29 @@ class ConvergenceCheckTests(unittest.TestCase):
             self.assertGreater(model["warmup"]["fall"], cc.LOSS_FALL_MAX)
             self.assertFalse(model["screen_passed"])
 
+    @staticmethod
+    def _members(rmse):
+        return {"id_reference_set": "t", "arms": {"snapshots": {"sets": {"t": {
+            "diversity": {"member_rmse": rmse}}}}}}
+
     def test_snapshot_trend_fails_when_the_last_member_is_much_better(self):
-        metrics = {"id_reference_set": "t", "arms": {"snapshots": {"sets": {"t": {
-            "diversity": {"member_rmse": [0.03, 0.02]}}}}}}
-        self.assertFalse(cc.snapshot_member_trend(metrics)["passed"])
+        self.assertFalse(cc.snapshot_member_trend(self._members([0.03, 0.02]))["passed"])
         self.assertIsNone(cc.snapshot_member_trend({"id_reference_set": "t", "arms": {}}))
+
+    def test_snapshot_trend_fails_on_a_steady_fall(self):
+        trend = cc.snapshot_member_trend(self._members([0.030, 0.028, 0.026, 0.024]))
+        self.assertAlmostEqual(trend["fall_per_cycle"], 0.002 / 0.027)
+        self.assertFalse(trend["passed"])
+
+    def test_snapshot_trend_ignores_a_noisy_last_pair(self):
+        # L1000-s1 (ADR-0009 note 2026-12-19): both runs fell more than 5 % over
+        # the last pair, with no trend across the four members.
+        for rmse, fitted in (([0.0021660, 0.0023973, 0.0022571, 0.0021408], 0.0096),
+                             ([0.0022627, 0.0021800, 0.0022411, 0.0021294], 0.0154)):
+            trend = cc.snapshot_member_trend(self._members(rmse))
+            self.assertGreater(trend["last_pair_fall"], 0.05)
+            self.assertAlmostEqual(trend["fall_per_cycle"], fitted, places=4)
+            self.assertTrue(trend["passed"])
 
 
 if __name__ == "__main__":

@@ -60,6 +60,8 @@ class EvaluateTests(unittest.TestCase):
             report = uq_evaluate.evaluate(run, data, device="cpu", dtype="float64", block_steps=100,
                                           n_boot=50, target=0.9, predictor=mock)
             ens = report["arms"]["ens"]
+            # Training-budget rules never read the test replicas (ADR-0009 note 2026-12-19).
+            self.assertEqual(report["id_reference_set"], "cal_replicas")
             self.assertAlmostEqual(ens["alpha"], 2.0, delta=0.15)
             test_row = ens["sets"]["test_replicas"]
             self.assertEqual(test_row["blocks"], "replica")
@@ -122,6 +124,55 @@ class MemberDiversityTest(unittest.TestCase):
             saved = np.load(run / "evaluation" / "ens" / "test_replicas.npz")
             self.assertEqual(saved["member_err"].shape, (3, 30 * 4, 3))
             np.testing.assert_allclose(saved["member_err"].mean(axis=0), saved["err"], atol=1e-6)
+
+
+class SigmaFloorEvaluateTest(unittest.TestCase):
+    def test_floored_components_and_identical_members_are_reported(self):
+        """Two members agree on a few components: subsets k=2 floor them; a copied member is flagged."""
+        rng = np.random.default_rng(2)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data, run = tmp / "data", tmp / "run"
+            data.mkdir()
+            run.mkdir()
+            sets = {"cal_replicas": ("calibration", frames(20, ["r1", "r2"], rng)),
+                    "test_replicas": ("test", frames(20, ["r3", "r4"], rng)),
+                    "shift_far": ("shift_far", frames(20, ["s"], rng, scale=3.0))}
+            manifest = {"sets": {}}
+            for name, (role, fr) in sets.items():
+                write(data / f"{name}.extxyz", fr, format="extxyz")
+                manifest["sets"][name] = {"role": role}
+            (data / "manifest.json").write_text(json.dumps(manifest))
+            member = {"name": "m", "model_path": "x", "head": None}
+            arms = {"ens": {"kind": "ensemble", "members": [member] * 3},
+                    "copy": {"kind": "ensemble", "members": [member] * 2}}
+            (run / "arms_manifest.json").write_text(json.dumps(arms))
+
+            def mock(arm, run_dir, fr, device, dtype):
+                ref = np.concatenate([a.arrays["REF_forces"] for a in fr])
+                n = len(arm["members"])
+                members = np.stack([ref + rng.normal(0.0, 0.05, size=ref.shape) for _ in range(n)])
+                members = members.astype(np.float32).astype(float)
+                if n == 2:
+                    members[1] = members[0]  # a copied model: sigma 0 everywhere
+                else:
+                    members[1, :4, 0] = members[0, :4, 0]  # members 0 and 1 agree on 4 components
+                return members.mean(axis=0), members.std(axis=0, ddof=1), members
+
+            report = uq_evaluate.evaluate(run, data, device="cpu", dtype="float64", block_steps=100,
+                                          n_boot=10, target=0.9, predictor=mock, zero_shot=False)
+            self.assertEqual(report["sigma_floor"], 1e-9)
+            full = report["arms"]["ens"]["sets"]["test_replicas"]
+            self.assertEqual(full["sigma_floor"]["n_floored"], 0)
+            self.assertEqual(full["member_check"]["identical_pairs"], [])
+            pair = report["arms"]["ens@k2"]["sets"]["test_replicas"]
+            self.assertEqual(pair["sigma_floor"]["n_floored"], 4)
+            self.assertEqual(pair["sigma_floor"]["n_floored_subsets"], [4, 0, 0])
+            self.assertTrue(np.isfinite(pair["point"]["nll_cal"]))
+            self.assertTrue(np.isfinite(report["arms"]["ens@k2"]["alpha"]))
+            copy = report["arms"]["copy"]["sets"]["test_replicas"]
+            self.assertEqual(copy["member_check"]["identical_pairs"], [[0, 1]])
+            self.assertEqual(copy["sigma_floor"]["n_floored"], copy["sigma_floor"]["n_components"])
 
 class EvaluatorPartsTest(unittest.TestCase):
     def test_batched_forces_match_the_calculator_for_every_head(self):

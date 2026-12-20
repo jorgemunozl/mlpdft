@@ -207,5 +207,62 @@ class FrameDiagnosticsTests(unittest.TestCase):
         self.assertAlmostEqual(got["err_iqr_ratio"], 2 / 3)
 
 
+class SigmaFloorTests(unittest.TestCase):
+    """ADR-0009 note 2026-12-19: one sigma floor wherever a metric divides by sigma."""
+
+    def test_floor_is_below_one_float32_spacing_of_resolvable_spreads(self):
+        # one member one spacing away among up to five, on a component of 2^-5 eV/A or more
+        spacing = np.spacing(np.float32(2.0 ** -5))
+        self.assertGreater(spacing / np.sqrt(5), m.SIGMA_FLOOR)
+        a = np.float32(0.05)
+        pair = np.array([a, np.nextafter(a, np.float32(1))], dtype=np.float32).astype(float)
+        self.assertGreater(pair.std(ddof=1), m.SIGMA_FLOOR)
+
+    def test_zero_sigma_gives_finite_metrics(self):
+        err, sigma, frame = synthetic(n_frames=50)
+        sigma = sigma.copy()
+        sigma[:5, 0] = 0.0
+        with np.errstate(all="raise"):  # no divide-by-zero anywhere
+            row = m.set_metrics(err, sigma, frame, alpha=m.nll_scale(err, sigma),
+                                conformal_q=m.conformal_multiplier(err, sigma))
+        self.assertTrue(all(np.isfinite(v) for v in row.values()))
+        self.assertEqual(m.sigma_check(sigma)["n_floored"], 5)
+        self.assertEqual(m.sigma_check(sigma)["n_zero"], 5)
+
+    def test_sigma_above_the_floor_is_untouched(self):
+        err, sigma, frame = synthetic(n_frames=50)
+        self.assertEqual(m.sigma_check(sigma)["n_floored"], 0)
+        # every metric equals the formula without a floor, bit for bit
+        self.assertEqual(m.gaussian_nll(err, sigma),
+                         float(np.mean(0.5 * np.log(2 * np.pi * sigma ** 2) + 0.5 * (err / sigma) ** 2)))
+        self.assertEqual(m.nll_scale(err, sigma), float(np.sqrt(np.mean((err / sigma) ** 2))))
+        self.assertEqual(m.coverage(err, sigma, 1.0), float(np.mean(np.abs(err) <= sigma)))
+        tiny = sigma.copy()
+        tiny[0, 0] = 0.0  # flooring one component changes only that component's terms
+        nll = 0.5 * np.log(2 * np.pi * tiny ** 2 + (tiny == 0) * m.SIGMA_FLOOR ** 2) \
+            + 0.5 * (err / np.where(tiny == 0, m.SIGMA_FLOOR, tiny)) ** 2
+        self.assertAlmostEqual(m.gaussian_nll(err, tiny) / float(np.mean(nll)), 1.0, places=12)
+
+    def test_non_finite_sigma_is_not_hidden(self):
+        err, sigma, _ = synthetic(n_frames=10)
+        sigma = sigma.copy()
+        sigma[0, 0] = np.nan
+        sigma[1, 1] = np.inf
+        self.assertTrue(np.isnan(m.gaussian_nll(err, sigma)))
+        self.assertTrue(np.isnan(m.floor_sigma(sigma)[0, 0]))
+        check = m.sigma_check(sigma)
+        self.assertEqual((check["n_nonfinite"], check["n_floored"]), (2, 0))
+
+    def test_identical_members_are_reported(self):
+        rng = np.random.default_rng(0)
+        members = rng.normal(size=(3, 20, 3)).astype(np.float32)
+        members[2] = members[0]
+        members[1, 0, 0] = members[0, 0, 0]  # one shared component is not a copy
+        got = m.identical_members(members)
+        self.assertEqual(got["identical_pairs"], [[0, 2]])
+        self.assertEqual(got["max_identical_fraction"], 1.0)
+        self.assertEqual(m.identical_members(members[:2])["identical_pairs"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

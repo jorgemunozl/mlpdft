@@ -1,21 +1,21 @@
 # Run the shift-ladder GPU jobs on SLURM
 
-> **On hold since 2026-12-17.** The isolated-atom reference energies in the node
-> files' recipe are wrong for the 40 Ry labels and damage the forces of the
-> committee and the snapshots under shift
+> **Reference energies corrected on 2026-12-17.** Every node file carries
+> `--reference-energy-shift -3.08096`, because the isolated-atom energies of
+> the recipe come from 20 Ry inputs and damaged the forces under shift
 > ([ADR-0008](../research/decisions/ADR-0008-40ry-labels-and-md-protocol.md), result
-> note 2026-12-17). Do not start a training job until the node files carry
-> `--reference-energy-shift`. The DFT jobs are not affected.
+> note 2026-12-17). The smoke check passed with the shift on 2026-12-17.
+> Use the tag `cluster-run-3`, which carries it.
 
 These are graphics processing unit (GPU) jobs for the SLURM job scheduler, one
 GPU per job:
 - 1 setup check (a minute or two, no training);
 - 1 smoke check (about 30 min), plus a 2-minute restart check;
-- 12 ladder jobs on an A40, in two waves: 4 first (three of about 13.5 h and
-  one of about 5.5 h), then 8 of about 13.5 h.
+- 11 ladder jobs on an A40, submitted together, each about 13.5 h.
 
 The two checks at 1,000 labels (`shallow-mace-1000-s1`, `forcefirst-1000-s1`)
-already ran on rented GPUs on 2026-12-05 and passed. Do not submit them here.
+already ran on rented GPUs on 2026-12-05 and passed, and node `L1000-s1` runs
+on a rented A40 from 2026-12-18. Do not submit them here.
 
 Compute nodes may have no internet, so the jobs neither download nor upload
 anything. You prepare everything once on the login node (step 3). The jobs
@@ -41,17 +41,18 @@ the Python environment is about 6 GB, and each node's results are small.
 cd <your scratch folder>
 git clone https://github.com/jorgemunozl/mlpdft.git mlpdft-gpu
 cd mlpdft-gpu
-git checkout cluster-run-2
+git checkout cluster-run-3
 ```
 
-`cluster-run-2` is a fixed tag, so every job runs the same code. Do not
+`cluster-run-3` is a fixed tag, so every job runs the same code. Do not
 `git pull` while jobs are queued or running. Run every command below from this
 folder.
 
-If you already checked out `cluster-run-1`, switch with
-`git fetch --tags && git checkout cluster-run-2` and run step 3 again. It
-replaces `cluster-run-1` (the committee now has five members). If any job
-already ran on `cluster-run-1`, tell me before going on.
+If you already checked out `cluster-run-2` or `cluster-run-1`, switch with
+`git fetch --tags && git checkout cluster-run-3` and run step 3 again. It
+replaces `cluster-run-2` (corrected reference energies), which replaced
+`cluster-run-1` (five committee members). If any GPU job already ran on an
+earlier tag, tell me before going on.
 
 ## 2. Token, uv and the GPU type (once)
 
@@ -114,13 +115,7 @@ or requeued job resumes instead of starting over. The new log must say
 `failed: none` within a few minutes. If either check does not pass, send me
 the log before going on.
 
-## 6. Wave 1: four jobs (about 14 h)
-
-One node at each label count that has not been run yet. They show whether the
-training budgets converge at 250, 500 and 1,536 labels before the other eight
-nodes are spent on them. The fourth job, `L1000-s1`, is shorter (about 5.5 h):
-it retrains only the committee (now five members) and the snapshot run at
-1,000 labels; the other arms of that node already exist.
+## 6. The 11 ladder jobs (about 14 h each), submitted together
 
 ```bash
 sub() {  # sub <run id>
@@ -128,23 +123,29 @@ sub() {  # sub <run id>
     --export=ALL,NODE_ENV=configs/shift_ladder/nodes/$1.env,RUN_ID=$1 \
     scripts/slurm_shift_ladder.sbatch
 }
-for n in L250-s1 L500-s1 L1536-s1 L1000-s1; do sub "$n"; done
+for n in L250-s1 L500-s1 L1536-s1 \
+         L250-s2 L250-s3 L500-s2 L500-s3 L1000-s2 L1000-s3 L1536-s2 L1536-s3; do
+  sub "$n"
+done
 ```
 
-When each job ends, upload it (step 8) and tell me. I read the results and the
-convergence screens within a day. If a screen fails, I send you a setting to
-change before wave 2, so the remaining jobs do not repeat the problem.
+The jobs are independent. `L1000-s1` is not among them: it ran on a rented
+A40 on 2026-12-18. Expected time on an A40: about 13.5 h for each node. A job
+stops starting new steps 30 min before its time limit, and every step finished
+by then is already saved under `run_outputs/<run id>/train`.
 
-## 7. Wave 2: the other eight nodes (after my go-ahead)
+If your queue limits how many jobs you may have at once, submit the three of
+seed set 1 first (`L250-s1 L500-s1 L1536-s1`): their convergence checks are
+the ones that could ask for extra jobs (step 7).
 
-```bash
-for n in L250-s2 L250-s3 L500-s2 L500-s3 L1000-s2 L1000-s3 L1536-s2 L1536-s3; do sub "$n"; done
-```
+## 7. Possible extra jobs, after I read the checks
 
-The jobs are independent; submit them all at once. Expected time on an A40:
-about 13.5 h for each node. A job stops starting new steps 30 min before its
-time limit, and every step finished by then is already saved under
-`run_outputs/<run id>/train`.
+When each job ends, upload it (step 8) and tell me. I read its convergence
+checks within a day. If a model of seed set 1 is still improving at the end of
+its budget, I may ask for one more job: that model again with twice the
+epochs. Only if this longer run is clearly more accurate do I ask you to rerun
+that one arm group in seed sets 2 and 3 at the same label count, as shown under
+"If a job stops early". At 1,000 labels every model passed these checks.
 
 ## 8. Upload each node when it ends
 
