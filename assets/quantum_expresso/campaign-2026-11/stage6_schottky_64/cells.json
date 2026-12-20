@@ -1,0 +1,20 @@
+{
+  "a_angstrom": 4.08,
+  "repeat": 2,
+  "n_formula_units": 32,
+  "vacancy_site": [
+    4.08,
+    4.08,
+    4.08
+  ],
+  "f_vacancy_site": [
+    6.12,
+    4.08,
+    4.08
+  ],
+  "n_atoms": {
+    "pristine_64": 64,
+    "schottky_bound_64": 62
+  },
+  "formula": "E_S = E[schottky_bound_64] - (31/32) E[pristine_64]"
+}

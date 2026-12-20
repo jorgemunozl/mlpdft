@@ -9,6 +9,26 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Note 2026-12-20 (DFT value of the bound Schottky pair).** Made before any
+> design-C model has computed a defect energy. The defect energy still gets no
+> verdict.
+> - The owner approved our own DFT value (2026-12-20), so the escalation "a
+>   miss above 0.2 eV calls for a DFT calculation" is replaced by an
+>   unconditional one: stage 6 of the QE campaign
+>   (`assets/quantum_expresso/campaign-2026-11/stage6_schottky_64`, written by
+>   `scripts/make_qe_stage6_schottky.py`). The perfect 2x2x2 cell (64 atoms,
+>   a = 4.08 Å, the training cell) and the same cell without the Li nearest its
+>   centre and that Li's nearest F (62 atoms), with the settings of the labels
+>   (QE 7.4, PBE, PSlibrary PAW, 40/320 Ry, 3x3x3 k-points, no symmetry); the
+>   defective cell relaxed with BFGS at fixed cell to 0.01 eV/Å per force
+>   component. E_S = E[62] - (31/32) E[64].
+> - Every model computes the same two cells from the same starting geometry
+>   (`defect_check.py --repeat 2 --a 4.08`), in addition to the 216-atom cell
+>   at its own lattice constant, which stays the comparison with Yildirim et
+>   al. (2015, about 1.23 eV). The DFT value is the reference for the 64-atom
+>   values; the difference between each model and DFT is reported beside the
+>   spread of each ensemble, with no threshold.
+
 > **Note 2026-12-19 (`committee-scratch` stopped).** No rule, metric or
 > primary comparison changes; the arm was exploratory and entered no verdict.
 > - The 600-epoch control (run `cb0b600c`, note of 2026-12-11) still failed

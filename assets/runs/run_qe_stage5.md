@@ -32,11 +32,11 @@ The jobs live in a new folder, `stage5_replicas_bulk_LiF_142K`, next to
   cd assets/quantum_expresso/campaign-2026-11
   ```
   If git says it cannot fast-forward, send me the output of `git status`.
-- **Your copy came from an archive:** extract `qe-stage5-inputs.tar.gz` in the
+- **Your copy came from an archive:** extract `qe-stage5-6-inputs.tar.gz` in the
   folder where you extracted the stage 3 archive (the one that holds
   `quantum_expresso/`), then go to the campaign folder:
   ```bash
-  tar xzf qe-stage5-inputs.tar.gz
+  tar xzf qe-stage5-6-inputs.tar.gz
   cd quantum_expresso/campaign-2026-11
   ```
 
