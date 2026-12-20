@@ -9,6 +9,24 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Note 2026-12-19 (`committee-scratch` stopped).** No rule, metric or
+> primary comparison changes; the arm was exploratory and entered no verdict.
+> - The 600-epoch control (run `cb0b600c`, note of 2026-12-11) still failed
+>   rule 1: its loss fell 28.8 % over the last quarter. The epochs needed for
+>   convergence are unknown, and 600 epochs cost about 6.5 h per member on one
+>   GPU.
+> - Members that are still learning may disagree more than converged ones
+>   (inference, not measured), so a diversity comparison with unconverged
+>   members would favour random initialization: the question the arm was
+>   added to answer.
+> - Decision: seeds 124 and 125 at 600 epochs are not trained, and no
+>   retrain with the corrected reference energies is made. The paper reports
+>   only the convergence control (SI table `tab:scratch`), discloses the stop
+>   in Table S6 with the results already seen (three members at 300 epochs,
+>   first member at 600), and adds the limitation that agreement owed to the
+>   shared checkpoint cannot be separated from agreement owed to the shared
+>   data (mlpdft-paper af7a8c2).
+
 > **Note 2026-12-19 (σ floor and exploratory baselines).** Made before any
 > replica result exists. No rule, metric, threshold or primary comparison
 > changes; the baselines below are descriptive, labelled exploratory and used
