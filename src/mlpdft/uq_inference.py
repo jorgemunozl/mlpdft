@@ -296,8 +296,10 @@ def cell_metrics(e: np.ndarray, s: np.ndarray, f: np.ndarray, alpha: float, q: f
     """The metrics of one cell.
 
     Two members can agree to the last float32 digit on a component, which makes
-    its sigma 0, its NLL infinite and, on the calibration set, alpha infinite.
-    A metric that rests on such an alpha is NaN, not a number.
+    its sigma 0. The metrics in ``uq_metrics`` floor sigma at
+    ``uq_metrics.SIGMA_FLOOR`` wherever they divide by it, so such a component
+    gives a large but finite NLL and alpha. NaN and inf still pass through the
+    floor, and a non-finite alpha still makes the metrics that rest on it NaN.
     """
     row = {"force_rmse": float(np.sqrt(np.mean(e ** 2)))}
     if np.isnan(s).all():
