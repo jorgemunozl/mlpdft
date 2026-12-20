@@ -3,7 +3,9 @@
 Conventions for one evaluation set:
 
 * ``err``   (n_atoms_total, 3): predicted minus reference force, eV/Å;
-* ``sigma`` (n_atoms_total, 3): predicted standard deviation, eV/Å, > 0;
+* ``sigma`` (n_atoms_total, 3): predicted standard deviation, eV/Å, >= 0;
+  every metric that divides by sigma, or compares an error with a multiple of
+  it, uses ``max(sigma, SIGMA_FLOOR)`` (see ``SIGMA_FLOOR``);
 * ``frame`` (n_atoms_total,):  index of the frame each atom belongs to;
 * ``block`` (n_frames,):       resampling block of each frame (a replica, or a
   time block of one trajectory) for the bootstrap.
@@ -22,6 +24,64 @@ from collections.abc import Callable
 import numpy as np
 from scipy.special import erfinv
 from scipy.stats import spearmanr
+
+# Smallest sigma a metric divides by, eV/Å (ADR-0009, note 2026-12-19).
+#
+# The 2-member subsets of an ensemble have a few force components on which
+# both members predict the same float32 number, so their sample standard
+# deviation is exactly 0 and the NLL, err/sigma and the conformal score are
+# undefined. The floor is set by the resolution of float32 forces. Two float32
+# values that differ are at least one spacing apart, 2^(e - 23) for
+# 2^e <= |F| < 2^(e + 1), and k members of which one sits one spacing u from
+# the others have a sample standard deviation u / sqrt(k). For |F| >= 2^-5
+# eV/Å (0.031) the spacing is at least 2^-28 eV/Å = 3.7e-9, so any spread
+# that float32 resolves among up to 5 members is at least 1.7e-9 eV/Å. Below
+# 1e-9 eV/Å a spread is therefore zero to float32 resolution (or comes from a
+# component under 0.031 eV/Å, where it is a single rounding step). On run
+# a1184679 (node L1000-s1) the smallest non-zero sigma of every arm, subset
+# and set is 1.3e-9 eV/Å (2^-29 / sqrt(2): two members one spacing apart on a
+# component of 0.016 to 0.031 eV/Å), so the floor changes only the sigmas
+# that are exactly 0 there, and the typical member spread (1e-3 to 1e-2 eV/Å)
+# is six or more orders of magnitude above it. The floor never touches a
+# sigma above it, and NaN or inf passes through unchanged (rule 1 of ADR-0009
+# still fails on it). ``n_floored`` counts the components it raises.
+SIGMA_FLOOR = 1e-9
+
+
+def floor_sigma(sigma: np.ndarray) -> np.ndarray:
+    """``max(sigma, SIGMA_FLOOR)`` element-wise; NaN and inf pass through."""
+    return np.maximum(sigma, SIGMA_FLOOR)  # np.maximum propagates NaN, np.fmax would hide it
+
+
+def sigma_check(sigma: np.ndarray) -> dict:
+    """What the floor does to one sigma array: components raised, non-finite ones, total.
+
+    ``n_floored`` counts finite components below ``SIGMA_FLOOR`` (zeros
+    included); ``n_nonfinite`` counts NaN and inf, which no floor hides
+    (ADR-0009 rule 1: no sigma may be non-finite).
+    """
+    s = np.asarray(sigma, dtype=float)
+    finite = np.isfinite(s)
+    return {"floor": SIGMA_FLOOR, "n_floored": int(np.sum(finite & (s < SIGMA_FLOOR))),
+            "n_zero": int(np.sum(s == 0)), "n_nonfinite": int(np.sum(~finite)), "n_components": int(s.size)}
+
+
+def identical_members(members: np.ndarray) -> dict:
+    """Pairs of ensemble members whose predictions agree on every component (ADR-0009 rule 1).
+
+    ``members`` has shape (M, ...). Returns the index pairs that are identical
+    everywhere and the largest fraction of identical components over all
+    pairs, so a floor on sigma never hides two copies of one model.
+    """
+    m = np.asarray(members).reshape(len(members), -1)
+    pairs, worst = [], 0.0
+    for i in range(len(m)):
+        for j in range(i + 1, len(m)):
+            same = float(np.mean(m[i] == m[j])) if m.shape[1] else 1.0
+            worst = max(worst, same)
+            if same == 1.0:
+                pairs.append([i, j])
+    return {"identical_pairs": pairs, "max_identical_fraction": worst}
 
 
 def per_atom(err: np.ndarray, sigma: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -45,31 +105,34 @@ def spearman(x: np.ndarray, y: np.ndarray) -> float:
 
 
 def gaussian_nll(err: np.ndarray, sigma: np.ndarray) -> float:
-    """Mean Gaussian negative log-likelihood per force component."""
+    """Mean Gaussian negative log-likelihood per force component (sigma floored)."""
+    sigma = floor_sigma(sigma)
     return float(np.mean(0.5 * np.log(2 * np.pi * sigma ** 2) + 0.5 * (err / sigma) ** 2))
 
 
 def nll_scale(err: np.ndarray, sigma: np.ndarray) -> float:
-    """Global factor alpha minimising the NLL of err under N(0, (alpha sigma)^2)."""
+    """Global factor alpha minimising the NLL of err under N(0, (alpha sigma)^2) (sigma floored)."""
+    sigma = floor_sigma(sigma)
     return float(np.sqrt(np.mean((err / sigma) ** 2)))
 
 
 def coverage(err: np.ndarray, sigma: np.ndarray, k: float) -> float:
-    return float(np.mean(np.abs(err) <= k * sigma))
+    """Fraction of components with |err| <= k sigma (sigma floored)."""
+    return float(np.mean(np.abs(err) <= k * floor_sigma(sigma)))
 
 
 def miscalibration_area(err: np.ndarray, sigma: np.ndarray, n_levels: int = 99) -> float:
-    """Mean |observed - nominal| coverage of central Gaussian intervals over levels in (0, 1)."""
+    """Mean |observed - nominal| coverage of central Gaussian intervals over levels in (0, 1) (sigma floored)."""
     levels = np.linspace(0.01, 0.99, n_levels)
     z = np.sqrt(2) * erfinv(levels)
-    ratio = np.sort(np.abs(err / sigma).ravel())
+    ratio = np.sort(np.abs(err / floor_sigma(sigma)).ravel())
     observed = np.searchsorted(ratio, z, side="right") / len(ratio)
     return float(np.mean(np.abs(observed - levels)))
 
 
 def conformal_multiplier(err_cal: np.ndarray, sigma_cal: np.ndarray, target: float = 0.9) -> float:
-    """Split-conformal quantile of |err|/sigma on the calibration set."""
-    scores = np.sort(np.abs(err_cal / sigma_cal).ravel())
+    """Split-conformal quantile of |err|/sigma on the calibration set (sigma floored)."""
+    scores = np.sort(np.abs(err_cal / floor_sigma(sigma_cal)).ravel())
     n = len(scores)
     rank = min(n - 1, int(np.ceil((n + 1) * target)) - 1)
     return float(scores[rank])

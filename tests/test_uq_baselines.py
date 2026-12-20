@@ -181,6 +181,85 @@ class ToyMaceLLPRTest(unittest.TestCase):
             np.testing.assert_allclose(energy["energy"], expected, atol=1e-8)
 
 
+class LLPRFullFineTuneTest(unittest.TestCase):
+    """``uq_evaluate --llpr-full-finetune``: LLPR on the committee's first member, on CPU with a toy MACE."""
+
+    def test_fit_on_first_member_evaluate_and_reuse(self):
+        from ase.io import write
+
+        from mlpdft import uq_evaluate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            data, run = tmp / "data", tmp / "run"
+            data.mkdir()
+            run.mkdir()
+            for seed in (0, 1):  # two committee members: different weights
+                (run / f"m{seed}").mkdir()
+                torch.save(toy_model(heads=("Default",), seed=seed), run / f"m{seed}" / "m.model")
+            sets = {"cal": ("calibration", 4, 1), "test": ("test", 4, 2), "shift": ("shift_state", 4, 3)}
+            manifest = {"sets": {}}
+            for name, (role, n, seed) in sets.items():
+                frames = lif_frames(n, seed=seed)
+                for i, a in enumerate(frames):
+                    a.info.update({"run": f"{name}{i % 2}", "scf_step": 10 * i})
+                write(data / f"{name}.extxyz", frames, format="extxyz")
+                manifest["sets"][name] = {"role": role}
+            (data / "manifest.json").write_text(json.dumps(manifest))
+            write(data / "train_rung.extxyz", lif_frames(3, seed=4), format="extxyz")
+            write(data / "uqc_calibration.extxyz", lif_frames(2, seed=5), format="extxyz")
+            members = [{"name": f"independent_seed_{s}", "model_path": f"m{s}/m.model", "head": None} for s in (0, 1)]
+            (run / "arms_manifest.json").write_text(json.dumps(
+                {"arms": {"committee": {"kind": "ensemble", "members": members}}}))
+            (run / "experiment_manifest.json").write_text(json.dumps({"split_seed": 7}))
+
+            calls = []
+            original_fit = llpr.fit_llpr
+
+            def counting_fit(*args, **kwargs):
+                calls.append(kwargs["seed"])
+                return original_fit(*args, **kwargs, log=lambda *_: None)
+
+            def run_eval():
+                with patch.object(llpr, "fit_llpr", counting_fit):
+                    return uq_evaluate.evaluate(run, data, device="cpu", dtype="float64", block_steps=100,
+                                                n_boot=5, target=0.9, zero_shot=False, subsets=False,
+                                                llpr_full={})
+
+            report = run_eval()
+            self.assertEqual(calls, [7])  # the run's split seed, as uq_compare's llpr arm
+            arm = report["arms"]["llpr-full"]
+            self.assertEqual(arm["variant_of"], "committee")
+            self.assertTrue(arm["variant"]["exploratory"])
+            self.assertEqual(arm["variant"]["member"], "independent_seed_0")
+            self.assertEqual(arm["variant"]["fit"]["n_train_frames"], 3)
+            row = arm["sets"]["test"]
+            self.assertTrue(np.isfinite(row["point"]["spearman_atom"]))
+            self.assertEqual(row["sigma_floor"]["n_nonfinite"], 0)
+            self.assertIn("shift_auroc_vs_id", arm["sets"]["shift"])
+            saved = np.load(run / "evaluation" / "llpr-full" / "test.npz")
+            self.assertTrue(np.all(saved["sigma"] > 0))
+            # llpr-full predicts with the first member: its errors are that member's
+            member0 = np.load(run / "evaluation" / "committee" / "test.npz")["member_err"][0]
+            np.testing.assert_allclose(saved["err"], member0, atol=1e-5)
+            self.assertTrue((run / "llpr_full" / "llpr_covariance.npz").is_file())
+            run_eval()  # same model and settings: the covariance is reused, not refitted
+            self.assertEqual(calls, [7])
+
+    def test_skipped_without_committee_or_frames(self):
+        from mlpdft import uq_evaluate
+
+        arms = {"mhc": {"kind": "ensemble", "members": []}}
+        out, skipped = uq_evaluate.add_llpr_full(arms, Path("/nonexistent"), device="cpu", dtype="float64")
+        self.assertEqual(out, arms)
+        self.assertIn("no committee", skipped["llpr-full"])
+        committee = {"committee": {"kind": "ensemble", "_base": "/nonexistent",
+                                   "members": [{"name": "m", "model_path": "m.model", "head": None}] * 2}}
+        out, skipped = uq_evaluate.add_llpr_full(committee, Path("/nonexistent"), device="cpu", dtype="float64")
+        self.assertNotIn("llpr-full", out)
+        self.assertIn("file not found", skipped["llpr-full"])
+
+
 class NLLLossTest(unittest.TestCase):
     def test_finite_and_matches_formula(self):
         torch.manual_seed(0)

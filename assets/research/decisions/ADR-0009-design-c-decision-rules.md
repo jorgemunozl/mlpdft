@@ -9,6 +9,50 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Note 2026-12-19 (σ floor and exploratory baselines).** Made before any
+> replica result exists. No rule, metric, threshold or primary comparison
+> changes; the baselines below are descriptive, labelled exploratory and used
+> in no verdict.
+> - **σ floor.** Every metric that divides by σ (Gaussian NLL, the α fit, the
+>   miscalibration area, the conformal score) or compares an error with a
+>   multiple of σ (coverage) uses max(σ, 10⁻⁹ eV/Å)
+>   (`uq_metrics.SIGMA_FLOOR`). In run `a1184679` the 2-member subsets have a
+>   few force components where both members predict the same float32 number,
+>   so σ = 0 and `nll_raw` was NaN for `committee@k2` and `snapshots@k2` on
+>   the time-block, bulk NPT and Li-metal sets. Two float32 numbers that differ
+>   are at least one spacing apart (2⁻²⁸ eV/Å = 3.7·10⁻⁹ for a component of
+>   0.031 eV/Å or more), and k ≤ 5 members of which one is a spacing away have
+>   σ = spacing/√k ≥ 1.7·10⁻⁹ eV/Å, so below 10⁻⁹ eV/Å a spread is zero to
+>   float32 resolution. The smallest non-zero σ in `a1184679` is
+>   1.3·10⁻⁹ eV/Å (two members one spacing apart on a 0.016–0.031 eV/Å
+>   component), so the floor raises only the σ that were exactly 0: 13, 25
+>   and 2 components of `committee@k2` (time block, bulk NPT, Li metal; over
+>   its 10 pairs), 3 and 4 of `snapshots@k2` (time block, bulk NPT), none
+>   elsewhere. Recomputed from the saved arrays (35 arm and set rows: point
+>   metrics, interval bounds, α, conformal q, AUROC), 918 of the 924 values
+>   that were finite are unchanged bit for bit; the other 6 are interval
+>   bounds of an `nll_raw` whose point value was NaN, taken before only from
+>   the bootstrap draws that missed the zero-σ frames. The NLL-fitted α of a 2-member subset stays
+>   dominated by its near-zero spreads, floor or not (most lie above float32
+>   resolution: hundreds of components per set have σ < 10⁻⁶ eV/Å).
+> - **Rule 1 stays visible.** NaN and inf pass through the floor. Each row of
+>   `metrics.json` reports `sigma_floor` (`n_floored`, `n_zero`,
+>   `n_nonfinite`; for subsets summed over them, with `n_floored_subsets`), and
+>   each ensemble row `member_check` (member pairs identical on every
+>   component). Non-finite σ and identical members are printed as warnings.
+> - **Exploratory baselines** (a referee's request): (a) σ = c·|F_pred| per
+>   atom from the committee's mean force, c fitted by NLL on the calibration
+>   set, scored with the evaluator's ranking, calibration and AUROC metrics;
+>   (b) the per-frame SOAP distance to the training pool (settings of
+>   mlpdft-paper `figs/fig_distance.py`) as a shift detector, its AUROC
+>   computed as for σ (`src/mlpdft/exploratory_baselines.py`); (c) LLPR fitted
+>   on the committee's first member, a full fine-tune, with the recipe of the
+>   `llpr` arm (`uq_evaluate --llpr-full-finetune`, variant `llpr-full` of the
+>   committee, not pooled by `uq_inference`), for the evaluation-only rerun of
+>   every node. The dry runs of (a) and (b) on `a1184679` fit c on the
+>   time-block set because no calibration replica exists; they are pipeline
+>   checks under rule 10.
+
 > **Amendment 2026-12-19 (rule 2, after two failures in `L1000-s1`).** Unlike
 > the notes below, this change was made after seeing results: the snapshot run
 > of node `L1000-s1` failed rule 2 twice. It was made before any other node or
