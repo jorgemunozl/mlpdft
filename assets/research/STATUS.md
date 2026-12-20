@@ -73,10 +73,10 @@ in-distribution test wait for the replicas.
    members of the two runs differ by up to 5.6 %, so rule 2 was amended on
    2026-12-19 to a fitted trend over the four members (ADR-0009 amendment of
    that date). Both runs pass it; the node keeps `a1184679`. The cluster's 11
-   GPU nodes can all be submitted together from the tag `cluster-run-3`
-   (waves merged 2026-12-19); its pods print
-   the old rule-2 line, so rule 2 is applied here with
-   `python -m mlpdft.convergence_check --run-dir <node>/train/<group>`.
+   GPU nodes are submitted together from the tag `cluster-run-4` (2026-12-20;
+   waves merged 2026-12-19). It trains exactly as `cluster-run-3` and adds the
+   amended rule 2, the σ floor and the QE stage 6 defect jobs, so the pods
+   print the current convergence verdicts.
 2. Baseline (1,000 labels, seed set 1): done 2026-12-03 and used as the
    pipeline check of ADR-0009 rule 10. Its committee and snapshot run are
    retrained at the new sizes in node `L1000-s1`.

@@ -5,7 +5,10 @@
 > the recipe come from 20 Ry inputs and damaged the forces under shift
 > ([ADR-0008](../research/decisions/ADR-0008-40ry-labels-and-md-protocol.md), result
 > note 2026-12-17). The smoke check passed with the shift on 2026-12-17.
-> Use the tag `cluster-run-3`, which carries it.
+> Use the tag `cluster-run-4`, which carries it. It trains exactly as
+> `cluster-run-3` did and changes only the scoring and convergence checks that
+> run after training (2026-12-19), the two defect jobs of the QE campaign, and
+> these instructions.
 
 These are graphics processing unit (GPU) jobs for the SLURM job scheduler, one
 GPU per job:
@@ -14,8 +17,8 @@ GPU per job:
 - 11 ladder jobs on an A40, submitted together, each about 13.5 h.
 
 The two checks at 1,000 labels (`shallow-mace-1000-s1`, `forcefirst-1000-s1`)
-already ran on rented GPUs on 2026-12-05 and passed, and node `L1000-s1` runs
-on a rented A40 from 2026-12-18. Do not submit them here.
+already ran on rented GPUs on 2026-12-05 and passed, and node `L1000-s1` ran
+on a rented A40 on 2026-12-18. Do not submit them here.
 
 Compute nodes may have no internet, so the jobs neither download nor upload
 anything. You prepare everything once on the login node (step 3). The jobs
@@ -41,17 +44,19 @@ the Python environment is about 6 GB, and each node's results are small.
 cd <your scratch folder>
 git clone https://github.com/jorgemunozl/mlpdft.git mlpdft-gpu
 cd mlpdft-gpu
-git checkout cluster-run-3
+git checkout cluster-run-4
 ```
 
-`cluster-run-3` is a fixed tag, so every job runs the same code. Do not
+`cluster-run-4` is a fixed tag, so every job runs the same code. Do not
 `git pull` while jobs are queued or running. Run every command below from this
 folder.
 
-If you already checked out `cluster-run-2` or `cluster-run-1`, switch with
-`git fetch --tags && git checkout cluster-run-3` and run step 3 again. It
-replaces `cluster-run-2` (corrected reference energies), which replaced
-`cluster-run-1` (five committee members). If any GPU job already ran on an
+If you already checked out `cluster-run-3` or an earlier tag, switch with
+`git fetch --tags && git checkout cluster-run-4` and run step 3 again (the
+Python environment is unchanged, so it is quick). The training is the same as
+in `cluster-run-3`, so a setup and smoke check that already passed on
+`cluster-run-3` need not be repeated. `cluster-run-3` carried the corrected
+reference energies, and `cluster-run-1` and `-2` are older. If any GPU job already ran on an
 earlier tag, tell me before going on.
 
 ## 2. Token, uv and the GPU type (once)
@@ -115,7 +120,7 @@ or requeued job resumes instead of starting over. The new log must say
 `failed: none` within a few minutes. If either check does not pass, send me
 the log before going on.
 
-## 6. The 11 ladder jobs (about 14 h each), submitted together
+## 6. The 11 ladder jobs (about 13.5 h each), submitted together
 
 ```bash
 sub() {  # sub <run id>
@@ -145,7 +150,7 @@ checks within a day. If a model of seed set 1 is still improving at the end of
 its budget, I may ask for one more job: that model again with twice the
 epochs. Only if this longer run is clearly more accurate do I ask you to rerun
 that one arm group in seed sets 2 and 3 at the same label count, as shown under
-"If a job stops early". At 1,000 labels every model passed these checks.
+"If a job stops early". At 1,000 labels every model passed the checks of this tag.
 
 ## 8. Upload each node when it ends
 

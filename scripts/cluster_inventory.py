@@ -699,7 +699,7 @@ def write_inventory(root: Path, items: list[Item], dataset: Path | None = None) 
         "",
     ]
     for section, title in (("QE", "QE campaign 2026-11 (`qe-campaign-2026-11/`)"),
-                           ("GPU", "GPU shift-ladder campaign, tag cluster-run-3 (`shift-ladder-gpu/`)"),
+                           ("GPU", "GPU shift-ladder campaign, tag cluster-run-4 (`shift-ladder-gpu/`)"),
                            ("RunPod", "GPU runs on RunPod, mirror of the results repository (`runpod-gpu/`)"),
                            ("Legacy", "Experiments before design C (`legacy/`)"),
                            ("Dataset", "Dataset, indexed in place (`dataset.sha256`)")):
