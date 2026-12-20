@@ -16,7 +16,11 @@
 #                     download (stage them first with scripts/stage_offline.sh)
 #                     and no upload (run scripts/upload_results.sh afterwards)
 #   STAGED_DATA_DIR   staged dataset for OFFLINE=1 (default staged/data-<DATA_REVISION>)
-#   SETUP_ONLY=1      stop after install, dataset and splits; no GPU needed
+#   SETUP_ONLY=1      stop after install, dataset and splits (and, in eval-only
+#                     mode, the download and check of the models); no GPU needed
+# Eval-only mode (off by default; scripts/lib/eval_only.sh): EVAL_FROM_RUN in the
+# node settings evaluates the trained groups of that earlier run again and
+# trains nothing; EXTRA_SET_FILE adds a set staged on the host to the dataset.
 set -euo pipefail
 report() { printf '::orx:: %s\n' "$1"; }
 timing() { printf '[timing] %s\n' "$1"; }
@@ -26,6 +30,8 @@ set -a  # export the node settings to the Python steps
 # shellcheck disable=SC1090
 source "$node_env"
 set +a
+# shellcheck source=scripts/lib/eval_only.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/eval_only.sh"
 run_id=${ORX_RUN_ID:-${RUN_ID:-manual-$(date -u +%Y%m%d-%H%M%S)}}
 root="$PWD/run_outputs/$run_id"
 data="$root/data"
@@ -43,6 +49,9 @@ fi
 deadline=${DEADLINE_MINUTES:-0}
 printf 'run %s (%s): %s labels, seeds %s, arm groups: %s, deadline %s min\n' \
   "$run_id" "$node_env" "$LABELS" "$SEEDS" "$ARM_GROUPS" "$deadline"
+if eval_only_enabled; then
+  printf 'eval-only: models of run %s from %s; nothing is trained\n' "$EVAL_FROM_RUN" "$RESULTS_REPO"
+fi
 
 remaining() {  # seconds left before the deadline
   if (( deadline > 0 )); then echo $(( deadline * 60 - SECONDS )); else echo 999999; fi
@@ -111,6 +120,7 @@ for name, meta in manifest["sets"].items():
         raise SystemExit(f"{name}: checksum mismatch")
 print(f"dataset {os.environ['DATA_REVISION'][:10]}: {len(manifest['sets'])} sets verified")
 EOF
+stage_extra_set "$py" "$data"
 "$py" - "$data" "$LABELS" <<'EOF'
 import os, sys
 import numpy as np
@@ -138,6 +148,10 @@ for name, out, key in (("test_timeblock", "uqc_test", "UQC_TEST_FRAMES"),
     write(f"{data}/{out}.extxyz", frames, format="extxyz")
     print(f"runner {out}: {len(frames)} frames from {name}")
 EOF
+read -r -a groups <<< "$ARM_GROUPS"
+if eval_only_enabled; then
+  prepare_eval_only "$py" "$root/train" "$offline" "${groups[@]}"
+fi
 timing "{\"kind\":\"setup\",\"seconds\":$SECONDS}"
 if [[ $setup_only == 1 ]]; then
   printf 'setup only: OK (environment, foundation model, dataset and splits ready in %s); no training\n' "$data"
@@ -162,7 +176,6 @@ print(f"uploaded {folder} to {repo}/{path} at revision {info.oid}")
 EOF
 }
 
-read -r -a groups <<< "$ARM_GROUPS"
 report "{\"phase\":\"train\",\"step\":0,\"of\":${#groups[@]},\"unit\":\"arm groups\"}"
 done_groups=0
 completed=() failed=() skipped=()
@@ -186,7 +199,13 @@ for group in "${groups[@]}"; do
   fi
   start=$SECONDS
   status=0
-  if [[ -f "$root/train/$gid/arms_manifest.json" ]]; then
+  if eval_only_enabled; then
+    if [[ ! -f "$root/train/$gid/arms_manifest.json" ]]; then
+      printf 'eval-only: group %s has no arms_manifest.json; refusing to train\n' "$group" >&2
+      exit 3
+    fi
+    printf 'group %s: models of run %s, evaluating only\n' "$group" "$EVAL_FROM_RUN"
+  elif [[ -f "$root/train/$gid/arms_manifest.json" ]]; then
     printf 'group %s: trained on an earlier attempt, evaluating only\n' "$group"
   else
     overwrite=""
