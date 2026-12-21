@@ -7,8 +7,8 @@ the fixed tag `cluster-run-4`.
 - a SLURM account with A40 (48 GB) or A100 GPUs; smaller cards run out of memory;
 - internet on the login node (compute nodes need none);
 - about 10 GB on a disk the compute nodes see (scratch);
-- a Hugging Face token from Jorge. It reads the private dataset and model and
-  uploads the results.
+- two Hugging Face tokens from Jorge: a read token for the private dataset and
+  model, and an upload token for the results.
 
 ## 1. Set up, once, on the login node
 
@@ -19,14 +19,15 @@ cd <scratch folder>
 git clone https://github.com/jorgemunozl/mlpdft.git mlpdft-gpu
 cd mlpdft-gpu
 git checkout cluster-run-4
-printf '%s' '<token>' > ~/.hf_token && chmod 600 ~/.hf_token
+printf '%s' '<read token>'   > ~/.hf_token_read && chmod 600 ~/.hf_token_read
+printf '%s' '<upload token>' > ~/.hf_token      && chmod 600 ~/.hf_token
 command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
-bash scripts/stage_offline.sh      # must end with a line starting "OK:"
+HF_TOKEN_FILE=$HOME/.hf_token_read bash scripts/stage_offline.sh   # must end with a line starting "OK:"
 sinfo -o "%P %G" | grep -i gpu     # the A40 type name, e.g. gpu:a40:4
 ```
 
 If you already have a clone on `cluster-run-3`, run
-`git fetch --tags && git checkout cluster-run-4 && bash scripts/stage_offline.sh`
+`git fetch --tags && git checkout cluster-run-4 && HF_TOKEN_FILE=$HOME/.hf_token_read bash scripts/stage_offline.sh`
 instead. Do not `git pull` while jobs are queued.
 
 Then, in every new shell, from `mlpdft-gpu` (write the A40 type name from
