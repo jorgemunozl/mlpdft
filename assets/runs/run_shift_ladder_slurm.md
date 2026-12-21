@@ -26,10 +26,42 @@ cluster-run-5` in it, then the last line.
 
 ## Then
 
-From `mlpdft-gpu`, run `bash scripts/cluster_run.sh` about once a day. It
-uploads the jobs that ended, resubmits stopped ones and prints the table.
-Running it again is always safe. To let it do this by itself, run
-`bash scripts/cluster_run.sh --watch` inside `tmux` or `screen`.
+The first command returns after a few minutes, and the jobs go on without you:
 
-When it prints "Every job has ended", send Jorge the table. If it says the
-smoke check did not pass, send the log file it names.
+1. The smoke check waits in the queue, then runs for about 30 min.
+2. If it passes, the 11 jobs start by themselves as GPUs become free, each
+   for about 13.5 h. Depending on the queue, all 11 may take a few days.
+3. The compute nodes have no internet, so results leave the cluster only when
+   the script runs again on the login node.
+
+So, from `mlpdft-gpu`, run `bash scripts/cluster_run.sh` about once a day.
+Each time, it uploads every job that has ended, resubmits a job that ran out
+of time (the new job continues where the old one stopped; at most 3 tries),
+and prints a table such as:
+
+```
+run            job       try  state                                  uploaded
+smoke-cluster  123456    1    done                                   yes
+L250-s1        123457    1    running                                no
+L500-s1        123470    2    stopped early, resubmitted             no
+```
+
+| State | Meaning | What to do |
+|---|---|---|
+| `pending`, `running` | waiting for a GPU, or training | nothing |
+| `done` | finished; `yes` under uploaded | nothing |
+| `stopped early, resubmitted` | ran out of time; a new job continues it | nothing |
+| `failed: <name>` or `stopped, not resubmitted` | part of the job failed, or it ran out of time 3 times; what finished is uploaded | send Jorge the table |
+| `cancelled` or `not submitted: smoke check did not pass` | the smoke check failed, so the 11 jobs did not run | send Jorge the log file the script names |
+| `FAILED, see …` under uploaded | the upload did not go through | run the script again later; if it repeats, send that file |
+
+Instead of running it once a day, you can leave it running: start `tmux`
+(or `screen`), run `bash scripts/cluster_run.sh --watch`, and detach. It
+checks every 30 min and stops by itself when every job has ended. If the
+session is closed, start it again; nothing is lost.
+
+Please do not `git pull`, delete `run_outputs/` (it holds the results and the
+script's record of the jobs), or submit these jobs by hand.
+
+Send Jorge the table when the first jobs show `done`, and again when the
+script prints "Every job has ended".
