@@ -118,9 +118,10 @@ snapshot run with two burn-in cycles, `ea7fedf3-2581-4eec-b860-40334c6f1834`
 (code d45be1f), is a reported repeat only: under rule 2 as amended on
 2026-12-19 the one-cycle run passes and stays the node's snapshot run.
 
-The cluster runs the tagged commit `cluster-run-4` (2026-12-20; it trains
+The cluster runs the tagged commit `cluster-run-5` (2026-12-20; it trains
 exactly as `cluster-run-3`, which added the corrected reference energies of
-ADR-0008, result note 2026-12-17, and adds the scoring of 2026-12-19): the 11 nodes are submitted together (2026-12-19; until then
+ADR-0008, result note 2026-12-17; `-4` added the scoring of 2026-12-19 and
+`-5` the single command `scripts/cluster_run.sh`): the 11 nodes are submitted together (2026-12-19; until then
 wave 1 was the three new rungs of seed set 1 and wave 2 waited for their
 convergence screens). A seed-set-1 control that fails ADR-0009 rule 3 then
 repeats only that arm group in seed sets 2 and 3 at that rung
