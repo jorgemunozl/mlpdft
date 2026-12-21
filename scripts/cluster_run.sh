@@ -198,14 +198,14 @@ pass() {  # returns 0 once every job has a final state
     printf '%-14s %-9s %-4s %-38s %s\n' "$id" "${job:--}" "${attempt:--}" "$verdict" "$up"
   done
   if [ "$smoke" != running ] && [ "$smoke" != done ]; then
-    printf '\nThe smoke check did not pass: send Jorge slurm-shift-ladder-%s.out\n' "$smoke_job"
+    printf '\nThe smoke check did not pass: send the requester slurm-shift-ladder-%s.out\n' "$smoke_job"
   fi
   return "$pending"
 }
 
 while true; do
   if pass; then
-    printf '\nEvery job has ended. Send Jorge this table.\n'
+    printf '\nEvery job has ended. Send the requester this table.\n'
     exit 0
   fi
   if (( ! watch )); then

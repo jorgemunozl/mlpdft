@@ -29,9 +29,10 @@
    ```
    It prints the same table, updated. Nothing else to do.
 
-5. **Send Jorge the table** when the first jobs say `done`, and again when the
+5. **Send the requester the table** when the first jobs say `done`, and again when the
    script says "Every job has ended". If a line says `failed` or the script
    says the smoke check did not pass, send the table (and the file it names)
    right away.
 
-Please keep the `mlpdft-gpu` folder until Jorge confirms he has the results.
+Please keep the `mlpdft-gpu` folder until the requester confirms they have the
+results.
