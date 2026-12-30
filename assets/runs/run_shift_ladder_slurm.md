@@ -9,10 +9,10 @@
    ```bash
    git clone https://github.com/jorgemunozl/mlpdft.git mlpdft-gpu
    cd mlpdft-gpu
-   git checkout cluster-run-6
+   git checkout cluster-run-5
    ```
    If you already have an `mlpdft-gpu` folder from before, run instead:
-   `cd mlpdft-gpu && git fetch --tags && git checkout cluster-run-6`
+   `cd mlpdft-gpu && git fetch --tags --force && git checkout cluster-run-5`
 
 3. **Start everything with one command:**
    ```bash
