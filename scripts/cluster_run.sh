@@ -6,10 +6,13 @@
 #                                         # partition and two tokens, stages,
 #                                         # submits; later: uploads and reports
 #   bash scripts/cluster_run.sh --watch   # the same every 30 min until all end
+#   bash scripts/cluster_run.sh --restart # after a failed smoke check: stage and
+#                                         # submit everything again
 #
 # First run: stage the environment, dataset and model (scripts/stage_offline.sh
 # with the read token), submit the smoke check, and submit the 11 nodes so that
-# they start only if the smoke check passes (SLURM cancels them otherwise).
+# they start only if the smoke check passes (SLURM cancels them otherwise). If
+# staging fails nothing is submitted, and the next run stages again.
 # Every run: upload each job that has ended (scripts/upload_results.sh with the
 # upload token), resubmit a node that stopped before its end (it resumes; at
 # most 3 attempts), and print a table. Repeating it is always safe.
@@ -29,11 +32,12 @@ jobs_file=$state/jobs.tsv   # run id, job id, attempt, log size at submission (t
 mkdir -p "$state/uploaded"
 touch "$jobs_file"
 
-watch=0
+watch=0 restart=0
 case "${1:-}" in
   --watch) watch=1 ;;
+  --restart) restart=1 ;;
   "") ;;
-  *) echo "usage: bash scripts/cluster_run.sh [--watch]" >&2; exit 2 ;;
+  *) echo "usage: bash scripts/cluster_run.sh [--watch | --restart]" >&2; exit 2 ;;
 esac
 
 # ---------- settings, asked once and remembered ----------
@@ -133,7 +137,7 @@ upload() {  # upload <run id>: once per run id; prints yes, no or FAILED
 
 # ---------- one pass: submit what is missing, then report ----------
 pass() {  # returns 0 once every job has a final state
-  local active pending=0 id job attempt sstate verdict up smoke smoke_job smoke_attempt
+  local active pending=0 id job new_job attempt sstate verdict up smoke smoke_job smoke_attempt
   # Jobs SLURM still holds, as "<job id> <state>"; asked again after every
   # submission, and a failed query stops the pass before anything is resubmitted.
   refresh() { active=$(squeue -h -u "$(id -un)" -o "%i %T") || { echo "squeue failed; try again later" >&2; exit 1; }; }
@@ -145,7 +149,12 @@ pass() {  # returns 0 once every job has a final state
     if ! command -v uv > /dev/null && [ ! -x "$HOME/.local/bin/uv" ]; then
       curl -LsSf https://astral.sh/uv/install.sh | sh   # installs to ~/.local/bin
     fi
-    HF_TOKEN_FILE="$HOME/.hf_token_read" bash scripts/stage_offline.sh
+    # set -e is off inside pass() (it runs as an if condition): stop explicitly.
+    if ! HF_TOKEN_FILE="$HOME/.hf_token_read" bash scripts/stage_offline.sh; then
+      printf '\nThe preparation failed, and no job was submitted. Send the requester the lines above.\n' >&2
+      printf 'The same command tries again.\n' >&2
+      exit 1
+    fi
     echo "== submitting from commit $(git rev-parse --short HEAD) on GPU type $GPU"
     submit "$SMOKE" 1 > /dev/null
   fi
@@ -183,9 +192,12 @@ pass() {  # returns 0 once every job has a final state
       verdict=$(outcome "$id")
       if [ "$verdict" = stopped ] && [ "$id" != "$SMOKE" ] && [ "$smoke" = done ] \
           && (( attempt < MAX_ATTEMPTS )); then
-        job=$(submit "$id" $((attempt + 1)))
-        attempt=$((attempt + 1))
-        verdict="stopped early, resubmitted"
+        if new_job=$(submit "$id" $((attempt + 1))); then
+          job=$new_job attempt=$((attempt + 1))
+          verdict="stopped early, resubmitted"
+        else
+          verdict="stopped early, SLURM refused a new job"
+        fi
         pending=1
       else
         [ "$verdict" = stopped ] && verdict="stopped, not resubmitted"
@@ -202,6 +214,17 @@ pass() {  # returns 0 once every job has a final state
   fi
   return "$pending"
 }
+
+if (( restart )) && [ -s "$jobs_file" ]; then
+  held=$(squeue -h -u "$(id -un)" -o "%i") || { echo "squeue failed; try again later" >&2; exit 1; }
+  if [ "$(outcome "$SMOKE")" = done ] || grep -qxFf <(cut -f2 "$jobs_file") <<< "$held"; then
+    echo "nothing to restart: the smoke check passed, or jobs are still in the queue" >&2
+    exit 1
+  fi
+  mv "$jobs_file" "$jobs_file.$(date +%Y%m%d-%H%M%S)"
+  rm -f "$state/uploaded/$SMOKE"
+  touch "$jobs_file"
+fi
 
 while true; do
   if pass; then

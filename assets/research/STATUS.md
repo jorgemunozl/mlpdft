@@ -73,12 +73,14 @@ in-distribution test wait for the replicas.
    members of the two runs differ by up to 5.6 %, so rule 2 was amended on
    2026-12-19 to a fitted trend over the four members (ADR-0009 amendment of
    that date). Both runs pass it; the node keeps `a1184679`. The cluster's 11
-   GPU nodes are submitted together from the tag `cluster-run-5` (2026-12-20;
+   GPU nodes are submitted together from the tag `cluster-run-6` (2026-12-30;
    waves merged 2026-12-19). It trains exactly as `cluster-run-3`; `-4` added
    the amended rule 2, the σ floor and the QE stage 6 defect jobs, and `-5`
    adds `scripts/cluster_run.sh`, one command that stages, runs the smoke check,
    submits the 11 nodes after it, uploads finished nodes and resubmits stopped
-   ones.
+   ones. `-6` stops when staging fails, restarts after a failed smoke check and
+   lets each job try to upload its own results. No cluster GPU result had
+   arrived by 2026-12-30.
 2. Baseline (1,000 labels, seed set 1): done 2026-12-03 and used as the
    pipeline check of ADR-0009 rule 10. Its committee and snapshot run are
    retrained at the new sizes in node `L1000-s1`.
