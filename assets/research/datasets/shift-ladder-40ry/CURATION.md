@@ -53,8 +53,25 @@ the 2026-11 QE campaign. They are not built yet.
   about 160 K (QE's printed T agrees) and it is 2 % denser, but its forces are
   larger than in the 300 K run (rms 0.445 vs 0.403 eV/Å). It is labelled a
   state shift, not a temperature shift.
-- **`far_bli3` is not stationary:** its energy per atom varies by 125 meV
-  across the run. It is an appendix set only.
+- **`far_bli3` is not stationary:** its energy per atom falls during the run: it
+  spans 395 meV, with a standard deviation of 125 meV. It is an appendix set only.
+
+- **Two source logs are two runs joined end to end** (checked 2026-12-30):
+  `LIF64_KJPAW_FINAL` at step 8,980 and `LIFINTERFACE_KJPAW_V2` at step 908.
+  The step counter printed in the log starts again at 1 there; the SCF steps in
+  the table count through both. The atoms move by 0.0024 and 0.0025 Å (rms) in
+  the step across the join, as in the neighbouring steps, so both trajectories
+  are continuous. The thermostat redraws every velocity at every step, so the
+  new velocities of the second run add nothing unusual.
+
+## Copies on Hugging Face (2026-12-30, all private)
+
+- `jorgemunozl/li-f-uq-shift-ladder-40ry`: the nine sets above, unchanged, plus
+  `shift_temperature_300K` (1,200 frames from the six 300 K replicas) and a full
+  card. The cluster jobs stay pinned to revision `0372b788`.
+- `jorgemunozl/li-f-qe-raw-logs`: every raw pw.x log and input, compressed, with
+  a table of cutoffs, thermostat, steps and joins per run.
+- The eight older Li–F datasets are marked as superseded in their cards.
 
 ## Reproduce
 
