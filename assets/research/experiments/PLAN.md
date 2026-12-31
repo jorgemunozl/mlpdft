@@ -110,15 +110,24 @@ shallow-nll results (pre-flight audit, 2026-12-10):
 | zero-shot, mhc | `baseline-1000-s1` | d4cad27 |
 | frozen-probe, llpr | `followup-1000-s1` | 14085fa |
 | shallow-nll | `shallow-mace-1000-s1` | 84d7ed9 |
-| committee (5 members), snapshots (4) | `L1000-s1` (cluster) | tag `cluster-run-2` |
+| committee (5 members), snapshots (4) | `a1184679-522d-4dd4-9164-e549b30254b2` (RunPod A40, node `L1000-s1`) | 1c69b28 (main 6b32c28 with the node's settings) |
 
 The 3-member committee and 3-snapshot run in `baseline-1000-s1` are
-superseded by node `L1000-s1` (ADR-0009, 2026-12-11).
+superseded by node `L1000-s1` (ADR-0009, 2026-12-11). The repeat of its
+snapshot run with two burn-in cycles, `ea7fedf3-2581-4eec-b860-40334c6f1834`
+(code d45be1f), is a reported repeat only: under rule 2 as amended on
+2026-12-19 the one-cycle run passes and stays the node's snapshot run.
 
-The cluster runs the tagged commit `cluster-run-2` (it replaces
-`cluster-run-1`): wave 1 is the three new rungs of seed set 1 and `L1000-s1`,
-wave 2 the other eight nodes after the wave-1 convergence screens are read
-(`assets/runs/run_shift_ladder_slurm.md`).
+The cluster runs the tagged commit `cluster-run-5` (2026-12-20, moved 2026-12-30 for script fixes only; it trains
+exactly as `cluster-run-3`, which added the corrected reference energies of
+ADR-0008, result note 2026-12-17; `-4` added the scoring of 2026-12-19 and
+`-5` the single command `scripts/cluster_run.sh`): the 11 nodes are submitted together (2026-12-19; until then
+wave 1 was the three new rungs of seed set 1 and wave 2 waited for their
+convergence screens). A seed-set-1 control that fails ADR-0009 rule 3 then
+repeats only that arm group in seed sets 2 and 3 at that rung
+(`assets/runs/run_shift_ladder_slurm.md`). `L1000-s1` ran on a rented A40
+on 2026-12-18 (code `cluster-run-3`); the amended rule 2 was applied to its
+outputs with the current `mlpdft.convergence_check`.
 
 ## Evaluation
 

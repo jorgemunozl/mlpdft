@@ -32,10 +32,6 @@ PATH_REPO = Path(__file__).resolve().parent.parent.parent
 DATA_DIR = PATH_REPO / "dataset"
 XYZ_DIR = "xyz_files"
 
-SLIDES_REPO = PATH_REPO / "mlpdft_touying"
-
-PLOT_DIR = SLIDES_REPO / "plots"
-
 
 # Li–F interface systems
 GROUPS_LIF_INTERFACE = [

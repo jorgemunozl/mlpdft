@@ -324,16 +324,20 @@ class MatchedReferenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "the reference is"):
             ui.infer(self.roles, self.data, reference="mhc")
 
-    def test_identical_members_leave_calibration_undefined_not_wrong(self):
-        """Two float32 members can agree on a component: sigma 0, so alpha has no finite value."""
+    def test_identical_members_are_floored_not_undefined(self):
+        """Two float32 members can agree on a component: sigma 0 is raised to the floor, alpha stays finite.
+
+        Before the sigma floor (ADR-0009 note 2026-12-19) alpha was infinite and
+        every calibrated metric of that cell NaN.
+        """
         data = {a: {n: [dict(d) for d in seeds] for n, seeds in sets.items()} for a, sets in self.data.items()}
         tied = data["mhc"]["cal_replicas"][0]["member_err"].copy()
         tied[1, 0, 0] = tied[0, 0, 0]
         data["mhc"]["cal_replicas"][0]["member_err"] = tied
         report = ui.infer(self.roles, data)
         row = report["sets"]["test_replicas"]["arms"]["mhc@k2"]
-        self.assertEqual(row["miscal_cal"]["undefined_cells"], 3)  # the three replicas of seed set 0
-        self.assertTrue(np.isnan(row["miscal_cal"]["mean"]))
+        self.assertNotIn("undefined_cells", row["miscal_cal"])
+        self.assertTrue(np.isfinite(row["miscal_cal"]["mean"]))
         self.assertTrue(np.isfinite(row["rho_frame"]["mean"]))
         self.assertEqual(len(report["primary"]), 8)
 

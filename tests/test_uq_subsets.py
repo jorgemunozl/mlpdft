@@ -43,6 +43,16 @@ def assert_close_tree(test: unittest.TestCase, got, want, path="", rel=1e-12):
         test.assertEqual(got, want, path)
 
 
+FLOOR_KEYS = ("sigma_floor", "member_check")  # added by the sigma floor (ADR-0009 note 2026-12-19)
+
+
+def without_floor_keys(arms: dict) -> dict:
+    """The arms with each row's sigma-floor and member-check records removed, for the pre-floor golden file."""
+    return {name: {**arm, "sets": {set_name: {k: v for k, v in row.items() if k not in FLOOR_KEYS}
+                                   for set_name, row in arm["sets"].items()}}
+            for name, arm in arms.items()}
+
+
 def synthetic_pairs(n_subsets, rng, n_frames=24, atoms=4):
     frame = np.repeat(np.arange(n_frames), atoms)
     errs, sigmas = [], []
@@ -139,7 +149,9 @@ class SubsetVariantsTest(unittest.TestCase):
                 got = dict(whole["sets"][name])
                 for extra in ("n_subsets", "subset_points"):
                     got.pop(extra)
+                got["sigma_floor"] = {k: v for k, v in got["sigma_floor"].items() if k != "n_floored_subsets"}
                 want = dict(row)
+                want.pop("member_check")  # members are checked on the full arm only
                 want["diversity"] = {k: v for k, v in want["diversity"].items() if k != "member_rmse"}
                 assert_close_tree(self, got, want, f"{arm}/{name}", rel=1e-10)
 
@@ -177,9 +189,18 @@ class SubsetVariantsTest(unittest.TestCase):
             off = run_fixture(Path(tmp) / "off", subsets=False)
         full = {n: a for n, a in report["arms"].items() if "variant_of" not in a}
         self.assertEqual(sorted(full), sorted(golden["arms"]))
-        assert_close_tree(self, json.loads(json.dumps(full)), golden["arms"], "arms")
-        for key in ("calibration_set", "id_reference_set", "id_reference_note", "conformal_target", "dtype"):
+        # The sigma floor adds records but changes no value: no sigma of the fixture is below it.
+        for arm in full.values():
+            for row in arm["sets"].values():
+                if "sigma_floor" in row:
+                    self.assertEqual(row["sigma_floor"]["n_floored"], 0)
+        assert_close_tree(self, json.loads(json.dumps(without_floor_keys(full))), golden["arms"], "arms")
+        for key in ("calibration_set", "conformal_target", "dtype"):
             self.assertEqual(report[key], golden[key])
+        # Changed on purpose since 601255e: rules 2 and 3 read the calibration replicas
+        # (ADR-0009 note 2026-12-19); the metrics themselves are unchanged.
+        self.assertEqual((report["id_reference_set"], report["id_reference_note"]),
+                         (golden["calibration_set"], "calibration replicas"))
         self.assertEqual(json.dumps(off["arms"], sort_keys=True), json.dumps(full, sort_keys=True))
         self.assertNotIn("subset_sizes", off)
 

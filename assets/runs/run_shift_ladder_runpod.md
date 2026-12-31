@@ -1,11 +1,10 @@
 # Run the shift-ladder baseline on RunPod (12 h)
 
-> **On hold since 2026-12-17.** The isolated-atom reference energies in the node
-> files' recipe are wrong for the 40 Ry labels and damage the forces of the
-> committee and the snapshots under shift
+> **Reference energies corrected on 2026-12-17.** Every node file carries
+> `--reference-energy-shift -3.08096`, because the isolated-atom energies of
+> the recipe come from 20 Ry inputs and damaged the forces under shift
 > ([ADR-0008](../research/decisions/ADR-0008-40ry-labels-and-md-protocol.md), result
-> note 2026-12-17). Do not start a training job until the node files carry
-> `--reference-energy-shift`. The DFT jobs are not affected.
+> note 2026-12-17). The smoke check passed with the shift on 2026-12-17.
 
 One A40 pod runs two things: a 30-minute smoke run, then the 1,000-label
 baseline (about 8.5 h; the smoke run's projection gives the measured figure). Results go to the private Hugging Face repository after

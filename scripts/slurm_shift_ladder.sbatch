@@ -5,8 +5,10 @@
 #     --export=ALL,NODE_ENV=configs/shift_ladder/nodes/L500-s1.env,RUN_ID=L500-s1 \
 #     scripts/slurm_shift_ladder.sbatch
 # Runs offline by default (OFFLINE=1): compute nodes need no internet, but
-# scripts/stage_offline.sh must have run once on the login node, and results
-# are uploaded afterwards with scripts/upload_results.sh. Pass OFFLINE=0 in
+# scripts/stage_offline.sh must have run once on the login node. At its end the
+# job tries to upload its results through the cluster's web proxy (TAMU HPRC:
+# module WebProxy); where that does not work, scripts/upload_results.sh does it
+# from the login node. Pass OFFLINE=0 in
 # --export on a cluster whose compute nodes have internet: the job then
 # downloads and uploads by itself with the token in ~/.hf_token (chmod 600),
 # which is read into the environment here and never printed. SETUP_ONLY=1
@@ -48,4 +50,16 @@ if [ -z "${DEADLINE_MINUTES:-}" ]; then
 fi
 echo "job $SLURM_JOB_ID on $(hostname): $NODE_ENV as $RUN_ID, commit $(git rev-parse --short HEAD), deadline ${DEADLINE_MINUTES:-none} min, offline ${OFFLINE}, setup only ${SETUP_ONLY:-0}"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
-exec bash scripts/run_shift_ladder.sh
+status=0
+bash scripts/run_shift_ladder.sh || status=$?
+# Best effort, also after a failure (run.log says why); never changes the status.
+if [ "$OFFLINE" = 1 ] && [ "${SETUP_ONLY:-0}" != 1 ]; then
+  mkdir -p "run_outputs/$RUN_ID/train"
+  # shellcheck disable=SC2016  # expanded by the login shell, which defines `module`
+  timeout 1200 bash -lc 'cd "$1" || exit 1
+    module load WebProxy 2>/dev/null
+    curl -sS -m 20 -o /dev/null https://huggingface.co || exit 1
+    bash scripts/upload_results.sh "$2"' _ "$PWD" "$RUN_ID" \
+    || echo "no upload from the compute node; scripts/cluster_run.sh uploads from the login node"
+fi
+exit "$status"

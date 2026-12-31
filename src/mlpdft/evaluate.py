@@ -8,8 +8,7 @@ from mace import data
 from mace.tools import torch_geometric, torch_tools, utils
 
 from mlpdft.config import DataSetConfig, MaceConfig
-from mlpdft.constants import GROUPS_LIF
-from mlpdft.dataset import DataSet
+from mlpdft.dataset_mlpdft import DataSet
 from mlpdft.mace_scrap import MaceScrap
 
 # Prefix used when writing model predictions to distinguish them from the
@@ -130,8 +129,9 @@ def eval(config: MaceConfig, data_out_path: Path) -> None:
 
 
 def main() -> None:
+    # The sample that ships with the repository.
     dataset = DataSet(
-        DataSetConfig(group=GROUPS_LIF[0], frame_stride=10, max_frames=20)
+        DataSetConfig(group="LIF64_KJPAW_V2", frame_stride=10, max_frames=200)
     )
     dataset.resolve_paths()
 

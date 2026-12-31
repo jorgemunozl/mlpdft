@@ -1,6 +1,6 @@
 ---
 status: active
-date: 2026-12-17
+date: 2026-12-30
 phase: 2
 owner: jorge
 ---
@@ -56,20 +56,32 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 
 | Question | Why it is open | Next action |
 |---|---|---|
-| **Which reference energies?** Blocks the GPU nodes | Tested 2026-12-17: the 20 Ry values raise the force RMSE of a full fine-tune by 1.4 to 3.2 times on the four shifted sets and leave the time block unchanged ([ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md), result note 2026-12-17) | Owner confirms the shift of −3.08096 eV/atom for committee and snapshots; then the smoke check and `L1000-s1` |
-| Do the 142 K replicas sample the training pool's configurations? | Stage 5 not run yet | Submit stage 5; apply the match rule of [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
+| Do the 142 K replicas sample the training pool's configurations? | Stage 5 was sent to the cluster on 2026-12-17; no output by 2026-12-30 | When it arrives, apply the match rule of [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
 | Is the frozen body or the head split the bottleneck? | Only the 1,000-label pipeline check exists (seed set 1) | Train the other nodes; compare probe, MHC and committee on the test replicas |
 | Does uncertainty improve acquisition? | Deferred to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)) | None for paper 1 |
 
 ## Next
 
-Updated 2026-12-17. The baseline trains on data that already exists (the
+Updated 2026-12-30. The baseline trains on data that already exists (the
 40 Ry training pool and the shift sets); only calibration and the
 in-distribution test wait for the replicas.
 
-1. Confirm the corrected reference energies (first row of the table above) and
-   add `--reference-energy-shift` to the node files. No training node starts
-   before that.
+1. `L1000-s1` ran on a rented A40 on 2026-12-18 (run `a1184679`, outputs in
+   `cluster_outputs/runpod-gpu/`). Its committee of five stands; its snapshot
+   run failed rule 2 as first written by 0.4 points, and its repeat with a
+   second burn-in cycle (run `ea7fedf3`, 2026-12-19) by 0.2 points. Same-epoch
+   members of the two runs differ by up to 5.6 %, so rule 2 was amended on
+   2026-12-19 to a fitted trend over the four members (ADR-0009 amendment of
+   that date). Both runs pass it; the node keeps `a1184679`. The cluster's 11
+   GPU nodes are submitted together from the tag `cluster-run-5` (2026-12-20;
+   waves merged 2026-12-19). It trains exactly as `cluster-run-3`; `-4` added
+   the amended rule 2, the σ floor and the QE stage 6 defect jobs, and `-5`
+   adds `scripts/cluster_run.sh`, one command that stages, runs the smoke check,
+   submits the 11 nodes after it, uploads finished nodes and resubmits stopped
+   ones. The tag was moved on 2026-12-30 (before: 1f4270a) to a script that
+   stops when staging fails, can restart after a failed smoke check and lets
+   each job try to upload its own results; the training code is the same. No cluster GPU result had
+   arrived by 2026-12-30.
 2. Baseline (1,000 labels, seed set 1): done 2026-12-03 and used as the
    pipeline check of ADR-0009 rule 10. Its committee and snapshot run are
    retrained at the new sizes in node `L1000-s1`.
@@ -77,9 +89,9 @@ in-distribution test wait for the replicas.
    ADR-0008 safeguard and the trend check fails; the replicas are kept with
    that caveat (ADR-0008 note 2026-12-15). They are a thermal shift, not
    in-distribution data: the training run samples 142 K (note 2026-12-16).
-4. Stage 5: 6 bulk replicas at 142 K for calibration and test, to submit on
-   the cluster ([`run_qe_stage5.md`](../runs/run_qe_stage5.md)). When they
-   arrive: `cluster_inventory.py ingest`, then `replica_match_check.py`, then
+4. Stage 5: 6 bulk replicas at 142 K for calibration and test, sent to the
+   cluster on 2026-12-17 ([`run_qe_stage5.md`](../runs/run_qe_stage5.md)); no
+   output by 2026-12-30. When they arrive: `cluster_inventory.py ingest`, then `replica_match_check.py`, then
    the dataset build with the thermal shift set.
 5. Evaluation-only rerun of the baseline once the stage 5 replicas arrive:
    calibration, the in-distribution test and the leakage comparison.

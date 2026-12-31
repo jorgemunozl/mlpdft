@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "mlpdft: fine-tuning MACE foundation models on Li-F DFT data, with uncertainty estimates"
+authors:
+  - family-names: "Muñoz-Laredo"
+    given-names: "Jorge A."
+    affiliation: "Facultad de Ciencias, Universidad Nacional de Ingeniería, Lima, Perú"
+repository-code: "https://github.com/jorgemunozl/mlpdft"
+license: MIT
+keywords:
+  - machine-learned interatomic potentials
+  - MACE
+  - uncertainty quantification
+  - lithium fluoride
+  - density-functional theory
+date-released: 2026-12-30

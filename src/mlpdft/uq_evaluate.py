@@ -30,6 +30,13 @@ and set it saves per-atom errors and uncertainties, then computes
   arm and recorded as such; the zero-shot model covers every element;
 * bootstrap blocks are replicas (``run``) when a set has several runs,
   otherwise time blocks of ``--block-steps`` SCF steps;
+* sigma floor (ADR-0009 note 2026-12-19): every metric that divides by sigma
+  uses ``max(sigma, uq_metrics.SIGMA_FLOOR)``; each row's ``sigma_floor``
+  records how many components the floor raised (``n_floored``; for subsets,
+  summed over them, with ``n_floored_subsets``) and how many are non-finite
+  (``n_nonfinite``, never hidden). For every ensemble, each row's
+  ``member_check`` lists member pairs identical on every component (rule 1);
+  either finding is also printed as a warning;
 * matched-size variants (off with ``--no-subsets``): an ensemble of M members
   is also scored on every k-member subset for each k in ``SUBSET_SIZES``
   (2, 3, 4) below M, reusing the members' predictions (no model is run again):
@@ -46,6 +53,19 @@ and set it saves per-atom errors and uncertainties, then computes
   ensemble ``shallow-warmup`` (``variant_of`` ``shallow-nll``), with its own
   subsets; otherwise it is skipped with the reason printed and recorded under
   ``variants_skipped`` (off with ``--no-shallow-warmup``);
+* LLPR on a full fine-tune (``--llpr-full-finetune``; exploratory, used in no
+  verdict, ADR-0009 note 2026-12-19): the committee's first member gets an
+  LLPR covariance with the recipe of the ``llpr`` arm, which fits it on the
+  frozen probe (``uq_compare``: up to ``--llpr-max-train-frames`` random
+  frames of the training rung with the run's split seed, the energy weight,
+  varsigma^2 and alpha^2 by NLL on the runner's calibration file). Frames come
+  from ``train_rung.extxyz`` and ``uqc_calibration.extxyz`` in the dataset
+  folder (where ``scripts/run_shift_ladder.sh`` writes them) unless given.
+  The covariance is saved under ``llpr_full/`` of the committee's run and
+  reused when it matches. The arm is evaluated as ``llpr-full`` with
+  ``variant_of`` ``committee``, so ``uq_inference`` does not pool it; a run
+  without a committee skips it with the reason recorded. It needs the GPU on
+  real sets (one Jacobian per frame);
 * a committee arm trained with ``uq_compare --first-member-only`` (the rule-3
   control of ``mlpdft.convergence_check``; its manifest entry has
   ``first_member_only``) holds one member. It is scored as any single model,
@@ -88,6 +108,11 @@ BATCH_SIZE = 16  # frames per forward pass when evaluating a model
 SUBSET_SIZES = (2, 3, 4)
 SHALLOW_ARM = "shallow-nll"
 WARMUP_VARIANT = "shallow-warmup"
+COMMITTEE_ARM = "committee"
+LLPR_FULL_VARIANT = "llpr-full"
+LLPR_FULL_DIR = "llpr_full"
+LLPR_DEFAULTS = {"max_train_frames": 300, "energy_weight": 0.0}  # uq_compare's --llpr-* defaults
+DEFAULT_SPLIT_SEED = 123  # uq_compare's --split-seed default
 
 
 class UnsupportedElements(ValueError):
@@ -361,6 +386,97 @@ def add_shallow_warmup(arms: dict) -> tuple[dict, dict]:
     return out, skipped
 
 
+def _split_seed(base: Path) -> int:
+    """The split seed the run was trained with (``experiment_manifest.json``), else uq_compare's default."""
+    try:
+        return int(json.loads((base / "experiment_manifest.json").read_text())["split_seed"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return DEFAULT_SPLIT_SEED
+
+
+def llpr_full_arm(arm: dict, dataset_dir: Path, *, device: str, dtype: str, train_file: Path | None = None,
+                  calibration_file: Path | None = None, max_train_frames: int | None = None,
+                  energy_weight: float | None = None, seed: int | None = None, fit=None) -> dict:
+    """LLPR on the committee's first member, as an ``llpr`` arm (``variant_of`` the committee).
+
+    Fits the covariance with ``mlpdft.llpr.fit_llpr`` (``fit``, for tests),
+    the recipe of the ``llpr`` arm, unless ``llpr_full/llpr_covariance.npz``
+    under the committee's run already holds one for this model and these
+    settings. Raises ``FileNotFoundError`` when a frame file is missing.
+    """
+    from mlpdft import llpr as llpr_lib
+
+    fit = fit or llpr_lib.fit_llpr
+    base = Path(arm.get("_base", "."))
+    member = arm["members"][0]
+    model = (base / member["model_path"]).resolve()
+    train_file = Path(train_file or dataset_dir / "train_rung.extxyz")
+    calibration_file = Path(calibration_file or dataset_dir / "uqc_calibration.extxyz")
+    for path in (model, train_file, calibration_file):
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    settings = {"model": str(model), "head": member.get("head"),
+                "train_file": str(train_file.resolve()), "calibration_file": str(calibration_file.resolve()),
+                "max_train_frames": LLPR_DEFAULTS["max_train_frames"] if max_train_frames is None
+                else int(max_train_frames),
+                "energy_weight": LLPR_DEFAULTS["energy_weight"] if energy_weight is None else float(energy_weight),
+                "seed": _split_seed(base) if seed is None else int(seed), "dtype": dtype}
+    out = base / LLPR_FULL_DIR
+    cov, record_file = out / "llpr_covariance.npz", out / "llpr_record.json"
+    record = None
+    if cov.is_file() and record_file.is_file():
+        try:
+            saved = json.loads(record_file.read_text())
+        except ValueError:
+            saved = {}
+        if saved.get("settings") == settings:
+            record = saved
+            print(f"[uq_evaluate] {LLPR_FULL_VARIANT}: reusing {cov}", flush=True)
+    if record is None:
+        with timing.timed({"kind": "llpr_full_fit", "model": member.get("name")}):
+            fitted = fit(model, member.get("head"), read(train_file, index=":"), read(calibration_file, index=":"),
+                         cov, device=device, dtype=dtype, energy_weight=settings["energy_weight"],
+                         max_train_frames=settings["max_train_frames"], seed=settings["seed"])
+        record = {**fitted, "settings": settings}
+        out.mkdir(parents=True, exist_ok=True)
+        record_file.write_text(json.dumps(record, indent=2))
+    return {"kind": "llpr", "method": "llpr_full_finetune", "_base": str(base),
+            "variant_of": arm.get("_name", COMMITTEE_ARM),
+            "variant": {"kind": "llpr_full_finetune", "member": member.get("name"), "exploratory": True,
+                        "note": "LLPR on the committee's first member (full fine-tune), recipe of the llpr "
+                                "arm; descriptive, used in no verdict (ADR-0009 note 2026-12-19)",
+                        "fit": {k: record.get(k) for k in ("n_train_frames", "n_train_frames_total", "feature_dim",
+                                                           "varsigma2", "alpha2", "calibration_nll",
+                                                           "varsigma2_at_grid_edge")},
+                        "settings": settings},
+            "model_path": member["model_path"], "head": member.get("head"),
+            "covariance": f"{LLPR_FULL_DIR}/llpr_covariance.npz"}
+
+
+def add_llpr_full(arms: dict, dataset_dir: Path, *, device: str, dtype: str, **options) -> tuple[dict, dict]:
+    """Insert ``llpr-full`` after the committee arm; a missing committee or frame file skips it, recorded."""
+    committee = arms.get(COMMITTEE_ARM)
+    if committee is None or committee.get("kind") != "ensemble" or is_first_member_control(committee):
+        reason = "no committee arm in this run"
+    elif LLPR_FULL_VARIANT in arms:
+        reason = f"an arm is already named {LLPR_FULL_VARIANT}"
+    else:
+        try:
+            variant = llpr_full_arm({**committee, "_name": COMMITTEE_ARM}, dataset_dir, device=device,
+                                    dtype=dtype, **options)
+        except FileNotFoundError as exc:
+            variant, reason = None, f"file not found: {exc}"
+        if variant is not None:
+            out = {}
+            for name, arm in arms.items():
+                out[name] = arm
+                if name == COMMITTEE_ARM:
+                    out[LLPR_FULL_VARIANT] = variant
+            return out, {}
+    print(f"[uq_evaluate] skipping variant {LLPR_FULL_VARIANT}: {reason}", flush=True)
+    return arms, {LLPR_FULL_VARIANT: reason}
+
+
 def _mean_tree(values: list):
     """Element-wise mean of equally shaped dicts / lists of numbers; equal entries are kept as they are."""
     first = values[0]
@@ -489,6 +605,7 @@ def subset_variants(arm_name: str, arm: dict, member_data: dict, *, calibration:
                 row["energy"] = _mean_tree([uq_metrics.energy_summary(
                     (e_members[list(c)].mean(axis=0) - d["ref_energy"]) / d["n_atoms"],
                     e_members[list(c)].std(axis=0, ddof=1) / d["n_atoms"]) for c in combos])
+            row["sigma_floor"] = _subset_floor([s for _, s in pairs])
             row.update({"role": roles[name], "blocks": blocks[name][1]})
             reports[variant]["sets"][name] = row
         for name, missing in skipped.items():
@@ -497,30 +614,63 @@ def subset_variants(arm_name: str, arm: dict, member_data: dict, *, calibration:
     return reports
 
 
+def _subset_floor(sigmas: list[np.ndarray]) -> dict:
+    """``uq_metrics.sigma_check`` of every subset's sigma: counts summed, with the per-subset floored counts."""
+    checks = [uq_metrics.sigma_check(s) for s in sigmas]
+    out = {k: (checks[0][k] if k == "floor" else int(sum(c[k] for c in checks))) for k in checks[0]}
+    out["n_floored_subsets"] = [c["n_floored"] for c in checks]
+    return out
+
+
+def _warn_rule1(arm_name: str, name: str, row: dict) -> None:
+    """Print what rule 1 of ADR-0009 forbids: non-finite sigma, members identical everywhere."""
+    floor = row.get("sigma_floor", {})
+    if floor.get("n_nonfinite"):
+        print(f"[uq_evaluate] WARNING {arm_name} {name}: {floor['n_nonfinite']} non-finite sigma "
+              "components (ADR-0009 rule 1)", flush=True)
+    pairs = row.get("member_check", {}).get("identical_pairs")
+    if pairs:
+        print(f"[uq_evaluate] WARNING {arm_name} {name}: members {pairs} predict identical forces "
+              "everywhere (ADR-0009 rule 1)", flush=True)
+
+
 def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block_steps: int,
              n_boot: int, target: float, predictor=predict, report_orx: bool = False,
              max_frames: int | None = None, zero_shot: bool = True, workers: int = 1,
-             orx_rows_only: bool = False, subsets: bool = True, shallow_warmup: bool = True) -> dict:
-    """Evaluate every arm (and, unless switched off, its matched-size variants) on every set."""
+             orx_rows_only: bool = False, subsets: bool = True, shallow_warmup: bool = True,
+             llpr_full: dict | None = None) -> dict:
+    """Evaluate every arm (and, unless switched off, its matched-size variants) on every set.
+
+    ``llpr_full`` (options of ``llpr_full_arm``, ``{}`` for the defaults) adds
+    the exploratory ``llpr-full`` variant; None leaves it out.
+    """
     arms = load_arms(run_dir, zero_shot=zero_shot)
     variants_skipped: dict = {}
     if shallow_warmup:
         arms, variants_skipped = add_shallow_warmup(arms)
+    if llpr_full is not None:
+        arms, skipped_llpr = add_llpr_full(arms, dataset_dir, device=device, dtype=dtype, **llpr_full)
+        variants_skipped.update(skipped_llpr)
     sets = json.loads((dataset_dir / "manifest.json").read_text())["sets"]
     eval_sets = {name: s for name, s in sets.items() if s["role"] not in ("train", "monitor")}
     calibration = next((n for n, s in eval_sets.items() if s["role"] == "calibration"), None)
     id_test = next((n for n, s in eval_sets.items() if s["role"] == "test"), None)
-    id_note = "replica test set"
     if id_test is None and "test_timeblock" in eval_sets:
-        id_test, id_note = "test_timeblock", "time-block holdout (replicas not yet available)"
+        id_test = "test_timeblock"
+    # Rules 2 and 3 of ADR-0009 decide training budgets, so they read the calibration
+    # replicas and never the test replicas; the time-block set stands in until the
+    # replicas exist (ADR-0009 note 2026-12-19).
+    id_reference, id_note = calibration, "calibration replicas"
+    if id_reference is None and "test_timeblock" in eval_sets:
+        id_reference, id_note = "test_timeblock", "time-block holdout (replicas not yet available)"
 
     frames = {name: read(dataset_dir / f"{name}.extxyz", index=":") for name in eval_sets}
     if max_frames:  # evenly spaced subset per set (cheap smoke runs)
         frames = {name: [fr[i] for i in np.unique(np.linspace(0, len(fr) - 1, max_frames).round().astype(int))]
                   if len(fr) > max_frames else fr for name, fr in frames.items()}
     out_dir = run_dir / "evaluation"
-    report: dict = {"calibration_set": calibration, "id_reference_set": id_test, "id_reference_note": id_note,
-                    "conformal_target": target, "dtype": dtype, "arms": {}}
+    report: dict = {"calibration_set": calibration, "id_reference_set": id_reference, "id_reference_note": id_note,
+                    "conformal_target": target, "dtype": dtype, "sigma_floor": uq_metrics.SIGMA_FLOOR, "arms": {}}
     if subsets:
         report["subset_sizes"] = list(SUBSET_SIZES)
     if variants_skipped:
@@ -536,6 +686,7 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
         energies = {}
         skipped = {}
         member_data = {}  # per set, what the k-member subsets are scored from
+        member_checks = {}  # per set, member pairs identical everywhere (rule 1)
         for name, fr in frames.items():
             ref = np.concatenate([a.arrays[FORCES_KEY] for a in fr])
             try:
@@ -562,6 +713,7 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
                 member_err = members - ref[None]
                 arrays["member_err"] = member_err.astype(np.float32)
                 diversity[name] = uq_metrics.ensemble_diversity(member_err)
+                member_checks[name] = uq_metrics.identical_members(members)
             elif control:  # the rule-3 control: the committee's first member alone
                 member_err = (mean - ref)[None] if members is None else members - ref[None]
                 arrays["member_err"] = member_err.astype(np.float32)
@@ -597,7 +749,7 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
                            "workers": workers}):
             summaries = _summaries(tasks, workers)
         arm_report = {"alpha": alpha, "conformal_q": q, "sets": {}}
-        if "variant_of" in arm:  # the shallow warm-up; full arms get no new keys
+        if "variant_of" in arm:  # the shallow warm-up, llpr-full; full arms get no new keys
             arm_report = {"variant_of": arm["variant_of"], "variant": arm.get("variant", {}), **arm_report}
         if control:
             arm_report = {"first_member_only": True, "control": arm.get("control"), **arm_report}
@@ -617,6 +769,10 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
                     row["shift_growth"] = uq_metrics.shift_growth(err, sigma, e_id, s_id)
                 if name in diversity:
                     row["diversity"] = diversity[name]
+                row["sigma_floor"] = uq_metrics.sigma_check(sigma)
+            if name in member_checks:
+                row["member_check"] = member_checks[name]
+            _warn_rule1(arm_name, name, row)
             if blocks[name][1].startswith("time blocks"):  # one trajectory: the leakage trend
                 row["block_rmse"] = uq_metrics.block_rmse(err, frame, blocks[name][0])
             if name in energies:
@@ -637,6 +793,8 @@ def evaluate(run_dir: Path, dataset_dir: Path, *, device: str, dtype: str, block
                 if variant in report["arms"] or variant in arms:
                     raise SystemExit(f"variant {variant} clashes with an arm of the same name")
                 report["arms"][variant] = variant_report
+                for name, row in variant_report["sets"].items():
+                    _warn_rule1(variant, name, row)
                 if report_orx:
                     for name, row in variant_report["sets"].items():
                         if "skipped" not in row:
@@ -669,6 +827,8 @@ def print_summary(report: dict) -> None:
                 line += "  [first member only: rule-3 control]"
             if "n_subsets" in row:
                 line += f"  [mean of {row['n_subsets']} subsets of {ar['variant_of']}]"
+            if row.get("sigma_floor", {}).get("n_floored"):
+                line += f"  [sigma floored on {row['sigma_floor']['n_floored']} components]"
             if "energy" in row:
                 line += f"  E RMSE (centred) {1000 * row['energy']['energy_rmse_centred']:.2f} meV/atom"
             print(line)
@@ -700,6 +860,17 @@ def main() -> None:
                     help="do not score the k-member subsets of each ensemble (<arm>@k<k> variants)")
     ap.add_argument("--no-shallow-warmup", action="store_true",
                     help="do not evaluate the shallow ensemble's warm-up model (shallow-warmup variant)")
+    ap.add_argument("--llpr-full-finetune", action="store_true",
+                    help="also fit LLPR on the committee's first member and evaluate it as llpr-full "
+                         "(exploratory; needs the GPU on real sets)")
+    ap.add_argument("--llpr-train-file", type=Path, default=None,
+                    help="training frames of the LLPR covariance (default <dataset-dir>/train_rung.extxyz)")
+    ap.add_argument("--llpr-calibration-file", type=Path, default=None,
+                    help="frames that fit varsigma^2 and alpha^2 (default <dataset-dir>/uqc_calibration.extxyz)")
+    ap.add_argument("--llpr-max-train-frames", type=int, default=LLPR_DEFAULTS["max_train_frames"])
+    ap.add_argument("--llpr-energy-weight", type=float, default=LLPR_DEFAULTS["energy_weight"])
+    ap.add_argument("--llpr-seed", type=int, default=None,
+                    help="seed of the training-frame subset (default: the run's split seed)")
     args = ap.parse_args()
     if args.device == "cuda":
         import torch
@@ -715,7 +886,11 @@ def main() -> None:
                       report_orx=args.report_orx, max_frames=args.max_frames_per_set,
                       zero_shot=not args.no_zero_shot, workers=args.workers,
                       orx_rows_only=args.orx_rows_only, subsets=not args.no_subsets,
-                      shallow_warmup=not args.no_shallow_warmup)
+                      shallow_warmup=not args.no_shallow_warmup,
+                      llpr_full=None if not args.llpr_full_finetune else {
+                          "train_file": args.llpr_train_file, "calibration_file": args.llpr_calibration_file,
+                          "max_train_frames": args.llpr_max_train_frames,
+                          "energy_weight": args.llpr_energy_weight, "seed": args.llpr_seed})
     print_summary(report)
 
 

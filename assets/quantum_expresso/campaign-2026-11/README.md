@@ -70,6 +70,22 @@ python3 src/mlpdft/utils/make_qe_campaign.py --stage replicas --env bulk_LiF \
 ./submit.sh stage5_replicas_bulk_LiF_142K
 ```
 
+Stage 6 is the DFT value of one defect energy: the neutral bound Schottky pair
+(a Li vacancy next to an F vacancy) in the 64-atom cell of the training data,
+with the settings of the labels. Two jobs: an SCF of the perfect cell
+(`pristine_64`, about 10 min, 2 h limit) and a fixed-cell BFGS relaxation of
+the cell without the pair (`schottky_bound_64`, 62 atoms, expected 1-3 h,
+12 h limit). The cells are those of `src/mlpdft/utils/defect_check.py`
+(`--repeat 2 --a 4.08`), so every model relaxes the same starting geometry.
+$E_S = E[\text{schottky\_bound\_64}] - (31/32)\,E[\text{pristine\_64}]$
+([ADR-0009](../../research/decisions/ADR-0009-design-c-decision-rules.md), note
+2026-12-20).
+
+```bash
+python3 scripts/make_qe_stage6_schottky.py
+./submit.sh stage6_schottky_64
+```
+
 ## If a job hits its time limit
 
 `max_seconds` stops pw.x cleanly one hour before the SLURM limit. To continue,
@@ -106,6 +122,7 @@ python3 src/mlpdft/utils/replica_match_check.py --json match.json \
 | `stage2_cutoff/<env>/outputs/` | `CUTOFF_CHECK_2026_11/<env>/outputs/` |
 | `stage3_replicas_bulk_LiF/<job>/pw.out` | `LIF64_KJPAW_REP_S<seed>/LIF64_KJPAW_REP_S<seed>.out` |
 | `stage5_replicas_bulk_LiF_142K/<job>/pw.out` | `LIF64_KJPAW_REP142_S<seed>/LIF64_KJPAW_REP142_S<seed>.out` |
+| `stage6_schottky_64/<job>/pw.out` | not linked: read by the defect analysis from `cluster_outputs/` |
 
 Also keep each job's `pw.in` next to its output, and bring any
 `pw.restart<N>.out` back with its `pw.out`.

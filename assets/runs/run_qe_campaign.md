@@ -1,15 +1,16 @@
 # Run the QE campaign
 
-Three batches of SLURM jobs, with the same settings as the earlier LiF runs
+Four batches of SLURM jobs, with the same settings as the earlier LiF runs
 (QE 7.4, 40 Ry).
 
 | Batch | Jobs | Status | Send back |
 |---|---|---|---|
 | 1: stages 0–2 (preflight, 2 pilots, 4 cutoff checks) | 7 | **Done.** Finished 2026-12-02, received 2026-12-03 | Nothing more. Please do not send `qe_campaign_results.tar.gz` again. |
 | 2: stage 3 (5 bulk replicas, 300 K) | 5 | **Done.** Received 2026-12-15 | Nothing more. |
-| 3: stage 5 (6 bulk replicas, 142 K) | 6 | **To run now** | `qe_stage5_results.tar.gz` (about 180 MB) |
+| 3: stage 5 (6 bulk replicas, 142 K) | 6 | **Sent 2026-12-17.** Do not submit again | `qe_stage5_results.tar.gz` (about 180 MB), when they finish |
+| 4: stage 6 (one defect energy, 64 atoms) | 2 | **To run now** | `qe_stage6_results.tar.gz` (a few MB) |
 
-## Batch 3: stage 5, six bulk replicas at 142 K (to run now)
+## Batch 3: stage 5, six bulk replicas at 142 K (sent 2026-12-17; do not submit again)
 
 6 jobs, about 21 h each if they run in parallel (30 h limit). Same settings and
 same `config.env` as stage 3; only the temperature (142 K on purpose) and the
@@ -59,6 +60,35 @@ tar tzf qe_stage5_results.tar.gz | grep -c '/pw.out$'
 ```
 
 The second command must print `6`. Send me `qe_stage5_results.tar.gz`.
+
+## Batch 4: stage 6, one defect energy (to run now)
+
+2 short jobs with the same settings and `config.env` as stage 5: a single
+point of the perfect 64-atom cell (`pristine_64`, about 10 min) and a
+relaxation of the same cell with one Li and one F removed
+(`schottky_bound_64`, 62 atoms, expected 1 to 3 h, 12 h limit). They come in
+their own archive, `qe-stage6-inputs.tar.gz` (only `stage6_schottky_64`, so
+it cannot touch stage 5), or with `git pull --ff-only` in a git clone. Version
+with more checks: [`run_qe_stage6.md`](run_qe_stage6.md) (`RUN_STAGE6.md` in
+the archive).
+
+```bash
+cd assets/quantum_expresso/campaign-2026-11   # or quantum_expresso/campaign-2026-11
+ls stage6_schottky_64                         # pristine_64  schottky_bound_64  cells.json
+./submit.sh stage6_schottky_64
+```
+
+It prints 2 job ids. When both have finished:
+
+```bash
+grep -c "bfgs converged" stage6_schottky_64/schottky_bound_64/pw.out
+tar czf qe_stage6_results.tar.gz stage6_schottky_64
+tar tzf qe_stage6_results.tar.gz | grep -c '/pw.out$'
+```
+
+The first command should print `1` and the last `2`. Send me
+`qe_stage6_results.tar.gz`. If the relaxation runs out of time, send it
+anyway with its `slurm.e*` file.
 
 ## Batch 2: stage 3, five bulk replicas (done; kept for reference)
 

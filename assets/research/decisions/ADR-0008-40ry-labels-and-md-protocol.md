@@ -51,6 +51,10 @@ superseded_by: —
 >   carry `--reference-energy-shift -3.08096`, one value for every label count,
 >   seed and arm. `L1000-s1` runs first, on a rented A40; its member 123 repeats
 >   this test.
+> - **Repeat held, 2026-12-18** (run `a1184679`): member 123 of `L1000-s1` gave
+>   1.974, 2.504, 14.22, 27.02 and 90.18 meV/Å on the time block, state, Li
+>   metal, F-doped and film sets, within 0.001 to 1.07 meV/Å of the test run and
+>   inside every limit fixed before the run.
 
 > **Note 2026-12-17: the isolated-atom reference energies do not belong to the
 > 40 Ry labels.** Settled by the result note above.
