@@ -49,3 +49,6 @@ staged/
 cluster_outputs/
 # lack/ now lives in cluster_outputs/legacy; a link is left at the old path
 /lack
+
+# Written by uv when it installs the package
+*.egg-info/
