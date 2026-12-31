@@ -1,6 +1,7 @@
 """Frozen-body arms with a solved last layer (CPU toy model)."""
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -219,8 +220,24 @@ sr.evaluate(a.run_dir, a.data, torch.load(a.model, weights_only=False), "cpu", "
             write(data / "train_pool.extxyz", pool, format="extxyz")
             write(data / "uqc_calibration.extxyz", lif_frames(2, seed=4), format="extxyz")
             (data / "manifest.json").write_text(json.dumps({"sets": {"train_pool": {"role": "train"}}}))
+            lines = []
             with self.assertRaises(SystemExit):
-                sr.ladder(model, ["a:8:1"], data, data / "out", ["false"], 1, "cpu", "float64", 4, 20, log=quiet)
+                sr.ladder(model, ["a:8:1"], data, data / "out", ["false"], 1, "cpu", "float64", 4, 20, log=lines.append)
+            self.assertEqual(sum("evaluation failed" in line for line in lines), 2)  # tried again once
+
+    def test_evaluations_take_turns_on_the_gpu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock, script = Path(tmp) / "gpu.lock", """
+import sys, time
+from pathlib import Path
+from mlpdft.solved_readouts import gpu_turn
+with gpu_turn(Path(sys.argv[1])):
+    start = time.time(); time.sleep(0.5); print(start, time.time())
+"""
+            runs = [subprocess.Popen([sys.executable, "-c", script, str(lock)], stdout=subprocess.PIPE, text=True)
+                    for _ in range(2)]
+            first, second = sorted([float(x) for x in run.communicate()[0].splitlines()[-1].split()] for run in runs)
+            self.assertLessEqual(first[1], second[0])
 
     def test_the_base_takes_the_foundation_readouts(self):
         small, foundation = single_head_model(0), single_head_model(0)

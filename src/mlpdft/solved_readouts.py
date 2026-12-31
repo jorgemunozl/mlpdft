@@ -34,6 +34,7 @@ every arm are checked against the linear predictions.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import math
@@ -41,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Sequence
@@ -63,6 +65,32 @@ MAX_ITERATIONS = 20000
 PENALTY_GRID = np.logspace(-14, 0, 57)  # times the largest eigenvalue of sum J J^T
 MODEL_TOLERANCE = 5e-5  # eV/A, RMS difference allowed between a saved model and the linear prediction
 FOUNDATION_KEY = "mace_omat_medium"
+
+
+# --------------------------------------------------------------------------
+# Sharing one GPU
+# --------------------------------------------------------------------------
+
+
+def release_memory() -> None:
+    """Give PyTorch's unused GPU memory back, for the other processes on the same GPU."""
+    if torch.cuda.is_initialized():
+        torch.cuda.empty_cache()
+
+
+@contextmanager
+def gpu_turn(lock: Path | None):
+    """Hold ``lock`` while predicting, so that evaluations on one GPU take turns; None: no other process."""
+    if lock is None:
+        yield
+        return
+    with open(lock, "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            release_memory()
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 # --------------------------------------------------------------------------
@@ -385,6 +413,7 @@ def train(model, train_frames: Sequence[Atoms], monitor_frames: Sequence[Atoms],
         data = {**own_features, **rows, "seconds": np.array(json.dumps(
             {**json.loads(str(own_features["seconds"])),
              **{k: v for k, v in json.loads(str(rows["seconds"])).items() if k == "head_rows"}}))}
+        release_memory()
     ends = np.cumsum(data["size"])
     columns = [np.arange(e - s, e) for e, s in zip(ends, data["size"])]
     target = data["reference"] - data["F_rest"]
@@ -493,12 +522,16 @@ def train(model, train_frames: Sequence[Atoms], monitor_frames: Sequence[Atoms],
 class Predictor:
     """``uq_evaluate.predict`` with one pass of derivatives per set for the arms that share a hidden layer."""
 
-    def __init__(self, run_dir: Path, store: FeatureStore, check: set[str]):
-        self.run_dir, self.store, self.check = run_dir, store, check
+    def __init__(self, run_dir: Path, store: FeatureStore, check: set[str], lock: Path | None = None):
+        self.run_dir, self.store, self.check, self.lock = run_dir, store, check, lock
         self.weights = np.load(run_dir / "weights.npz")
         self.differences: dict[str, float] = {}
 
     def __call__(self, arm: dict, base: Path, frames: list, device: str, dtype: str) -> tuple:
+        with gpu_turn(self.lock):
+            return self.predict(arm, base, frames, device, dtype)
+
+    def predict(self, arm: dict, base: Path, frames: list, device: str, dtype: str) -> tuple:
         from mlpdft import uq_evaluate
 
         if not arm.get("linear"):
@@ -546,7 +579,8 @@ def evaluate(run_dir: Path, dataset_dir: Path, model, device: str, dtype: str = 
         frames = {n: [fr[i] for i in np.unique(np.linspace(0, len(fr) - 1, max_frames).round().astype(int))]
                   if len(fr) > max_frames else fr for n, fr in frames.items()}
     checked = "test_timeblock" if "test_timeblock" in frames else names[0]
-    predictor = Predictor(run_dir, store, {fingerprint(frames[checked])})
+    # A shared folder of features means other evaluations beside this one: take turns on the GPU.
+    predictor = Predictor(run_dir, store, {fingerprint(frames[checked])}, features / "gpu.lock" if features else None)
     report = uq_evaluate.evaluate(run_dir, dataset_dir, device=device, dtype=dtype, block_steps=1000, n_boot=n_boot,
                                   target=0.9, predictor=predictor, report_orx=report_orx, orx_rows_only=True,
                                   max_frames=max_frames, zero_shot=False, workers=workers)
@@ -605,6 +639,7 @@ def ladder(model, nodes: Sequence[str], dataset_dir: Path, run_dir: Path, evalua
     waiting = [n[0] for n in parsed if is_trained(n[0]) and not is_evaluated(n[0])]
     running: dict[str, tuple] = {}
     failed: list[str] = []
+    retried: set[str] = set()
 
     def advance() -> None:
         """Collect the evaluations that ended and start waiting ones."""
@@ -627,17 +662,27 @@ def ladder(model, nodes: Sequence[str], dataset_dir: Path, run_dir: Path, evalua
     try:
         if to_train:
             shared = store.get(pool, "training pool")
+            release_memory()
         for name, labels, seed in to_train:
             log(f"[solved] node {name}: {labels} labels, seed {seed}")
             chosen = rung(len(pool), labels)
             train(model, [pool[i] for i in chosen], monitor, run_dir / name, seed, device, dtype, batch_size,
                   max_iterations, provenance, log, store, take_frames(shared, chosen))
+            release_memory()
             log(f"[solved] trained nodes: {sum(is_trained(n[0]) for n in parsed)}/{len(parsed)}")
             waiting.append(name)
             advance()
-        while waiting or running:
-            advance()
-            time.sleep(0.2)
+        while True:
+            while waiting or running:
+                advance()
+                time.sleep(0.2)
+            again = [name for name in failed if name not in retried]
+            if not again:
+                break
+            log(f"[solved] evaluating again, once: {', '.join(again)}")  # the training no longer uses the GPU
+            retried.update(again)
+            waiting.extend(again)
+            failed[:] = [name for name in failed if name not in again]
     finally:
         for process, _ in running.values():
             process.terminate()
