@@ -9,6 +9,55 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Amendment 2026-12-31 (solved readouts for the frozen-body arms), approved
+> by the owner.** Written before its run. It was prompted by a result seen: run
+> `3a2d546c` on the time-block set at 1,000 labels, seed set 1. No replica
+> result (calibration or ID test) and no other rung or seed set has been seen,
+> and the 11 cluster nodes run unchanged.
+> - **Why.** Rule 1 repairs and reruns an arm that was not trained to
+>   convergence and never reports it as evidence about a method. Its loss
+>   screen passed `frozen-probe`, but a solved last layer on the same body has a
+>   training error more than five times lower. `llpr`, `mhc` and `shallow-nll`
+>   train readouts on that body in the same way.
+> - **New arms** (`src/mlpdft/solved_readouts.py`): `probe-solved`,
+>   `llpr-solved`, `mhc-solved`, `shallow-solved`. The body and the hidden layer
+>   of the readouts are fixed; only the last layer (144 weights) is trained,
+>   so the fit is linear in the weights and has no epochs.
+>   - Probe: penalised least squares on the forces of all training frames,
+>     with the foundation model's hidden layer; the penalty pulls towards the
+>     foundation model's own last layer.
+>   - LLPR: on that probe, covariance from all training frames, its two
+>     constants from the 103 monitor frames as before.
+>   - MHC: four heads on the disjoint quarters of `mhc`, each with its own
+>     random hidden layer and its own random last layer as the point the
+>     penalty pulls towards. Heads that shared one hidden layer would be almost
+>     identical (spread 0.2 meV/Å for an error of 1.3 on the derivatives of
+>     `3a2d546c`).
+>   - Shallow ensemble: four last layers on the foundation model's hidden
+>     layer, started from the last-layer posterior around the probe, trained
+>     jointly on the Gaussian likelihood with the probe's penalty. The variance
+>     floor is 10⁻⁸ eV²/Å² (0.1 meV/Å) instead of 10⁻⁶: at 1 meV/Å the floor was
+>     as large as the error and the raw spread too narrow.
+> - **Penalty.** Chosen per fit by five-fold cross-validation over contiguous
+>   blocks of its own training frames, one-standard-error rule (the largest
+>   penalty within one standard error of the smallest mean squared error). No
+>   other set is used. The error of every set along the penalty path is
+>   reported as a description, because `3a2d546c` was worse than the committee
+>   away from bulk LiF.
+> - **Checks before the other rungs and seed sets run.** (a) The saved models
+>   reproduce the linear predictions; (b) `probe-solved` has a lower time-block
+>   force RMSE than `frozen-probe` (6.64 meV/Å); (c) the shallow fit converges
+>   (loss change below 10⁻⁶ nats per component in 50 iterations); (d) no two
+>   members predict identical forces. Which method ranks or covers errors
+>   better is not a check.
+> - **Use.** If the checks pass, the solved arms take the places of `mhc`,
+>   `llpr`, `shallow-nll` and `frozen-probe` in the primary family and in rule
+>   2, at every rung and seed set. The original arms are reported beside them
+>   in the supplement, with this note. The committee and the snapshots are
+>   unchanged. Rule 1's loss screen does not apply to a solved fit.
+> - **Cost** counts, per arm, the derivatives it needs, its fit and its
+>   evaluation. Derivatives shared between arms are charged to each of them.
+
 > **Result 2026-12-31 (last-layer shallow ensemble): the frozen-body arms were
 > not converged.** Run `3a2d546c`, experiment node "Last-layer shallow ensemble".
 > No rule, threshold or primary comparison is changed by this entry; what to do

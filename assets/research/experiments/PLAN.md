@@ -32,6 +32,7 @@ All arms start from MACE-OMAT-medium.
 | `lastlayer-frozen`, `lastlayer-finetuned` | 4 last-layer weight vectors on a fixed model (the probe; committee member 123), trained jointly with the loss of `shallow-nll`; exploratory, once, at 1,000 labels (ADR-0009, 2026-12-31) | spread of members |
 | `frozen-probe` | frozen body, 1 head on all frames | none; accuracy control |
 | `llpr` | last-layer prediction rigidity on the probe | analytic σ |
+| `probe-solved`, `llpr-solved`, `mhc-solved`, `shallow-solved` | the four frozen-body arms with the last layer solved instead of trained by Adam; they replace `frozen-probe`, `llpr`, `mhc` and `shallow-nll` in the comparisons if they pass the checks of the amendment (ADR-0009, 2026-12-31) | as the original arm |
 | `zero-shot` | none | accuracy reference |
 
 `shallow-nll` and `llpr` are the baselines reviewers expect (method note:

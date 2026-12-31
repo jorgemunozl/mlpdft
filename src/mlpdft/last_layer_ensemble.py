@@ -164,8 +164,13 @@ def summary(predictions: torch.Tensor, target: torch.Tensor, eps: float) -> dict
 def fit_members(jac: np.ndarray, target: np.ndarray, w0: np.ndarray, n_members: int = MEMBERS,
                 seed: int = 123, eps: float = NLL_VARIANCE_EPS, device: str = "cpu",
                 max_iterations: int = MAX_ITERATIONS, tolerance: float = TOLERANCE,
-                prior: dict[str, Any] | None = None, log=print) -> dict[str, Any]:
-    """Weights (K, d) that minimise the ensemble likelihood of ``target`` = reference - F_rest."""
+                prior: dict[str, Any] | None = None, anchor: np.ndarray | None = None,
+                penalty: float = 0.0, log=print) -> dict[str, Any]:
+    """Weights (K, d) that minimise the ensemble likelihood of ``target`` = reference - F_rest.
+
+    The members start around ``w0``. ``penalty`` adds ``penalty * mean_k
+    |w_k - anchor|^2`` to the likelihood loss summed over components.
+    """
     if n_members < 2:
         raise ValueError("A shallow ensemble needs at least two members")
     jac = np.asarray(jac, dtype=float)
@@ -175,6 +180,13 @@ def fit_members(jac: np.ndarray, target: np.ndarray, w0: np.ndarray, n_members: 
     features, y, base = as_tensor(whiten.T @ jac), as_tensor(target), as_tensor(w0 @ jac)
     z = as_tensor(draw_members(n_members, len(w0), seed)).requires_grad_(True)
     predict = lambda: base + z @ features
+    offset, to_weights = as_tensor(w0 if anchor is None else w0 - anchor), as_tensor(whiten.T)
+
+    def objective():  # per force component
+        loss = ensemble_nll(predict(), y, eps)
+        if penalty:
+            loss = loss + penalty / y.numel() * torch.mean(torch.sum((offset + z @ to_weights) ** 2, dim=1))
+        return loss
     with torch.no_grad():
         first = summary(predict(), y, eps)
     optimizer = torch.optim.LBFGS([z], lr=1.0, max_iter=CHUNK, max_eval=4 * CHUNK, history_size=50,
@@ -184,15 +196,17 @@ def fit_members(jac: np.ndarray, target: np.ndarray, w0: np.ndarray, n_members: 
         # The sum over components, not the mean: L-BFGS in torch skips curvature
         # updates below an absolute threshold.
         optimizer.zero_grad(set_to_none=True)
-        loss = ensemble_nll(predict(), y, eps) * y.numel()
+        loss = objective() * y.numel()
         loss.backward()
         return loss
 
-    history, converged, begun = [first["nll"]], False, time.perf_counter()
+    with torch.no_grad():
+        history = [float(objective())]
+    converged, begun = False, time.perf_counter()
     while not converged and (len(history) - 1) * CHUNK < max_iterations:
         optimizer.step(closure)
         with torch.no_grad():
-            history.append(float(ensemble_nll(predict(), y, eps)))
+            history.append(float(objective()))
         if not math.isfinite(history[-1]):
             raise RuntimeError("the likelihood is not finite")
         converged = history[-2] - history[-1] < tolerance
@@ -212,7 +226,7 @@ def fit_members(jac: np.ndarray, target: np.ndarray, w0: np.ndarray, n_members: 
         "weights": w0 + z.detach().cpu().numpy() @ whiten.T,
         "history": history,
         "record": {"members": n_members, "seed": seed, "eps": eps, "iterations": (len(history) - 1) * CHUNK,
-                   "converged": converged, "max_abs_gradient": float(z.grad.abs().max()) / y.numel(),
+                   "converged": converged, "penalty": penalty, "max_abs_gradient": float(z.grad.abs().max()) / y.numel(),
                    "varsigma2": prior["varsigma2"], "alpha2": prior["alpha2"],
                    "varsigma2_at_grid_edge": prior["at_grid_edge"], "start": first, "end": last,
                    "rmse_least_squares_last_layer": least_squares,
