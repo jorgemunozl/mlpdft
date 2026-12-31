@@ -31,9 +31,13 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 - **The frozen-body arms are not converged (2026-12-31, run `3a2d546c`):** four
   last layers solved to convergence on the probe's body reach 1.32 meV/Å on the
   time block at 1,000 labels, against 6.64 for the probe and 4.66 for
-  `shallow-nll`. Whether to redo `frozen-probe`, `llpr`, `mhc` and
-  `shallow-nll` with a converged last layer is open (ADR-0009, result of
-  2026-12-31).
+  `shallow-nll`. They are redone with a solved last layer (ADR-0009, amendment
+  of 2026-12-31).
+- **Solved readouts at 1,000 labels, seed set 1 (2026-12-31, run `03fc4871`):**
+  time-block force RMSE 1.04 meV/Å for `probe-solved`, 1.10 for
+  `shallow-solved`, 1.21 for `mhc-solved`, against 1.92 for four committee
+  members. The checks of the amendment pass; the other 11 combinations of label
+  count and seed set are running (run `f254540e`).
 - **Correlation review (2026-11-21):** the estimator is correct, but none of
   the old source runs meets its assumptions.
   - Bulk at 30 Ry is a barely damped cell oscillation that starts at

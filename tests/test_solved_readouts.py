@@ -163,6 +163,65 @@ class ArmsTest(unittest.TestCase):
             self.assertFalse(torch.equal(load("mhc_solved_0")[hidden], load("mhc_solved_1")[hidden]))
             self.assertTrue(torch.equal(load("shallow_solved_0")[hidden], load("shallow_solved_1")[hidden]))
 
+    def test_a_ladder_on_shared_derivatives_equals_single_runs(self):
+        model, pool = single_head_model(), lif_frames(24)
+        for i, atoms in enumerate(pool):
+            atoms.info.update(config_type="bulk_LiF", scf_step=10 * i, run="toy")
+        with tempfile.TemporaryDirectory() as tmp:
+            data, out = Path(tmp) / "data", Path(tmp) / "ladder"
+            data.mkdir()
+            write(data / "train_pool.extxyz", pool, format="extxyz")
+            write(data / "uqc_calibration.extxyz", lif_frames(3, seed=4), format="extxyz")
+            test = lif_frames(4, seed=5)
+            for i, atoms in enumerate(test):
+                atoms.info.update(scf_step=10 * i, run="toy")
+            write(data / "test_timeblock.extxyz", test, format="extxyz")
+            (data / "manifest.json").write_text(json.dumps({"sets": {
+                "train_pool": {"role": "train"}, "test_timeblock": {"role": "test_timeblock"}}}))
+            torch.save(model, Path(tmp) / "toy.model")
+            script = Path(tmp) / "evaluate_toy.py"
+            script.write_text("""
+import argparse, torch
+from pathlib import Path
+from mlpdft import solved_readouts as sr
+ap = argparse.ArgumentParser()
+for name in ("--data", "--model", "--run-dir", "--features"):
+    ap.add_argument(name, type=Path)
+a = ap.parse_args()
+sr.evaluate(a.run_dir, a.data, torch.load(a.model, weights_only=False), "cpu", "float64", 3, n_boot=20, workers=1,
+            features=a.features)
+""")
+            command = [sys.executable, str(script), "--data", str(data), "--model", str(Path(tmp) / "toy.model")]
+            nodes = ["L12-s1:12:123", "L24-s2:24:223"]
+            table = sr.ladder(model, nodes, data, out, command, 2, "cpu", "float64", 3, 100, log=quiet)
+            self.assertEqual({r["node"] for r in table}, {"L12-s1", "L24-s2"})
+            chosen = sr.rung(24, 12)
+            stored = uq_evaluate.read(data / "train_pool.extxyz", index=":")
+            monitor = uq_evaluate.read(data / "uqc_calibration.extxyz", index=":")
+            alone = sr.train(model, [stored[i] for i in chosen], monitor, Path(tmp) / "alone", 123, dtype="float64",
+                             batch_size=3, max_iterations=100, log=quiet)
+            shared = json.loads((out / "L12-s1" / "solved_record.json").read_text())
+            self.assertEqual(alone["quarters"], shared["quarters"])
+            self.assertAlmostEqual(alone["llpr-solved"]["nll"], shared["llpr-solved"]["nll"], places=6)
+            one, two = (np.load(p / "weights.npz") for p in (Path(tmp) / "alone", out / "L12-s1"))
+            jac = np.load(next((Path(tmp) / "alone" / "features").glob("*.npz")))["J"]
+            for arm in ("probe_solved", "shallow_solved"):  # equal forces; weights along null directions may differ
+                np.testing.assert_allclose(one[arm] @ jac, two[arm] @ jac, atol=1e-6)
+            # A finished ladder is left as it is.
+            before = (out / "L12-s1" / "weights.npz").stat().st_mtime_ns
+            sr.ladder(model, nodes, data, out, ["false"], 2, "cpu", "float64", 3, 100, log=quiet)
+            self.assertEqual(before, (out / "L12-s1" / "weights.npz").stat().st_mtime_ns)
+
+    def test_a_failed_evaluation_is_reported(self):
+        model, pool = single_head_model(), lif_frames(8)
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            write(data / "train_pool.extxyz", pool, format="extxyz")
+            write(data / "uqc_calibration.extxyz", lif_frames(2, seed=4), format="extxyz")
+            (data / "manifest.json").write_text(json.dumps({"sets": {"train_pool": {"role": "train"}}}))
+            with self.assertRaises(SystemExit):
+                sr.ladder(model, ["a:8:1"], data, data / "out", ["false"], 1, "cpu", "float64", 4, 20, log=quiet)
+
     def test_the_base_takes_the_foundation_readouts(self):
         small, foundation = single_head_model(0), single_head_model(0)
         with torch.no_grad():

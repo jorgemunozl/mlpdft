@@ -9,6 +9,44 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Result 2026-12-31 (solved readouts at 1,000 labels, seed set 1): the four
+> checks pass, so the other 11 combinations run.** Run `03fc4871`. The recipe
+> below was not changed after it.
+> - **Checks.** (a) The saved models miss the linear predictions by at most
+>   0.02 meV/Å (RMS). (b) `probe-solved` has time-block force RMSE 1.04 meV/Å
+>   (limit 6.64). (c) The shallow fit converged in 550 iterations. (d) Any two
+>   members differ on the time block by at least 0.56 meV/Å (MHC) and 1.74
+>   (shallow).
+> - **Force RMSE, meV/Å** (time block / variable-cell bulk / F-doped Li /
+>   Li metal / interface):
+>   - `probe-solved`, `llpr-solved`: 1.04 / 1.57 / 23.3 / 13.5 / 64.1
+>   - `shallow-solved`: 1.10 / 1.68 / 28.1 / 14.8 / 64.8
+>   - `mhc-solved`: 1.21 / 2.07 / 51.7 / 28.9 / 211.9
+>   - `committee@k4`: 1.92 / 2.46 / 27.6 / 14.5 / 92.6
+> - **Against the committee.** `probe-solved` is lower on all five sets, and in
+>   every time block of the two bulk sets and the interface (7 of 9 for F-doped
+>   Li, 9 of 10 for Li metal). `mhc-solved` is worse on the three sets with other
+>   compositions, probably because its random hidden layers replace the
+>   foundation model's.
+> - **No near copies.** The closest training frame of a time-block frame is
+>   0.044 Å away or more (RMS displacement per atom; median 0.115), against
+>   0.013 between neighbours of the pool.
+> - **Uncertainty.** Raw 1σ coverage on the time block: 0.69 `llpr-solved`, 0.74
+>   `shallow-solved`, 0.27 `mhc-solved`, 0.06 `committee@k4`. Per-frame ρ 0.54
+>   [0.17, 0.81], 0.63 [0.27, 0.74], 0.52 [0.34, 0.60] and 0.65 [0.37, 0.81]:
+>   no method ranks better on this set.
+> - **Penalty.** On both bulk sets the chosen penalty is within 1 % of the
+>   smallest error along the path. Far from bulk LiF a stronger one would do
+>   better (F-doped Li 10.3 instead of 23.3, next to 10.2 for the untrained
+>   model); the training frames cannot show that.
+> - **Cost, training and evaluation, A40 minutes:** `probe-solved` 8,
+>   `mhc-solved` 9, `shallow-solved` 9, `llpr-solved` 20, against 185 for four
+>   committee members.
+> - **Limits.** One label count and one seed set. Only forces are fitted, so the
+>   energies keep a constant offset per composition. The committee's last layers
+>   are not at their optimum either (`lastlayer-finetuned` below), so this does
+>   not show that a frozen body beats a fully fine-tuned one.
+
 > **Amendment 2026-12-31 (solved readouts for the frozen-body arms), approved
 > by the owner.** Written before its run. It was prompted by a result seen: run
 > `3a2d546c` on the time-block set at 1,000 labels, seed set 1. No replica

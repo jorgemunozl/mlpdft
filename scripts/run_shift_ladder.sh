@@ -199,6 +199,14 @@ for group in "${groups[@]}"; do
       run_step "train $group" "$py" -m mlpdft.solved_readouts train --run-dir "$root/train/$gid" \
         --dataset-dir "$data" --body "$SOLVED_BODY" --repo "$RESULTS_REPO" --revision "$SOLVED_REVISION" \
         --foundation-sha256 "$FOUNDATION_MODEL_SHA256" --seed "${SEEDS%%,*}" --rehearse 8 || status=$?
+    elif [[ $group == solved-ladder ]]; then
+      # The same arms for every node of SOLVED_NODES, on shared derivatives; evaluates them as well
+      # shellcheck disable=SC2086  # the settings hold several items
+      run_step "train $group" "$py" -m mlpdft.solved_readouts ladder --run-dir "$root/train/$gid" \
+        --dataset-dir "$data" --body "$SOLVED_BODY" --repo "$RESULTS_REPO" --revision "$SOLVED_REVISION" \
+        --foundation-sha256 "$FOUNDATION_MODEL_SHA256" --rehearse 8 --nodes $SOLVED_NODES \
+        ${SOLVED_FEATURES:+--feature-files $SOLVED_FEATURES --features-revision "$SOLVED_FEATURES_REVISION"} \
+        ${SOLVED_ARGS:-} || status=$?
     elif [[ $group == lastlayer-* ]]; then
       # Last-layer shallow ensemble on a model an earlier run trained (LAST_LAYER_BASES)
       # shellcheck disable=SC2086  # LAST_LAYER_ARGS holds several options
@@ -219,7 +227,7 @@ for group in "${groups[@]}"; do
     run_step "evaluate $group" "$py" -m mlpdft.solved_readouts evaluate --run-dir "$root/train/$gid" \
       --dataset-dir "$data" --body "$SOLVED_BODY" --repo "$RESULTS_REPO" --revision "$SOLVED_REVISION" \
       --foundation-sha256 "$FOUNDATION_MODEL_SHA256" || status=$?
-  elif (( status == 0 )); then
+  elif (( status == 0 )) && [[ $group != solved-ladder ]]; then
     zero_shot=--no-zero-shot
     [[ $group == zero-shot ]] && zero_shot=""
     # shellcheck disable=SC2086  # EVAL_ARGS holds several options
