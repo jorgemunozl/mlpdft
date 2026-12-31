@@ -9,6 +9,43 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Note 2026-12-31 (last-layer shallow ensemble, exploratory).** Made before
+> its run. No rule, metric, threshold or primary comparison changes; the two
+> arms below enter no verdict and `shallow-nll` stays the shallow-ensemble arm.
+> - **Why.** `shallow-nll` took 5.1 GPU-hours to train at 1,000 labels (3.4 of
+>   warm-up, 1.7 of likelihood training), more than four committee members
+>   (about 3.0). The published shallow ensemble shares everything but
+>   the last linear layer. This run asks what that cheaper form costs and
+>   gives here.
+> - **Recipe** (`src/mlpdft/last_layer_ensemble.py`). The starting model is
+>   fixed except for the last linear map of each readout (144 weights), so the
+>   forces are linear in the trained weights. Their derivatives are computed
+>   once for the 1,000 training frames. Four weight vectors are drawn (seed
+>   123) from the last-layer posterior of the starting model, whose two
+>   constants are fitted to its force errors on the same training frames, and
+>   shifted to have the starting model as their mean. They then minimise jointly
+>   the loss of `shallow-nll` (Gaussian likelihood of the forces, variance floor
+>   10⁻⁶ eV²/Å²) by full-batch L-BFGS until it falls by less than 10⁻⁶ nats per
+>   component in 50 iterations. The last iterate is the model; no validation
+>   data are used.
+> - **Arms.** `lastlayer-frozen` starts from the frozen-body probe of
+>   `followup-1000-s1`, `lastlayer-finetuned` from committee member 123 of
+>   `L1000-s1` (run `a1184679`).
+> - **What is compared**, on every set and with the evaluator unchanged: force
+>   RMSE, per-frame and per-atom Spearman ρ, raw likelihood and coverage,
+>   against `shallow-nll`, the probe with LLPR and `committee@k4`. **Cost** is
+>   the training of the starting model plus derivatives, fit and evaluation;
+>   the derivatives of the time-block set, saved for later analysis, are timed
+>   apart and not counted. Rule 6 gives the scale: half of the cost of
+>   `committee@k4`.
+> - **Known limits, stated in advance.** The mean of the members is itself one
+>   last layer on the starting model, so its training error cannot fall below
+>   the least-squares last layer (recorded): `lastlayer-frozen` is expected near
+>   the probe (6.64 meV/Å on the time block) and not near `shallow-nll` (4.66).
+>   `lastlayer-finetuned` fits its spread to the errors of a model trained on
+>   the same frames, which may be smaller than its errors on new ones. One seed
+>   and one rung.
+
 > **Note 2026-12-20 (DFT value of the bound Schottky pair).** Made before any
 > design-C model has computed a defect energy. The defect energy still gets no
 > verdict.

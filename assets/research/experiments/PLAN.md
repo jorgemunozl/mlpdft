@@ -29,6 +29,7 @@ All arms start from MACE-OMAT-medium.
 | `snapshots` | one full fine-tune with warm restarts, 4 snapshots (3 before 2026-12-11) | spread of snapshots |
 | `mhc` | frozen body, 4 random heads on disjoint quarters of the pool ([ADR-0001](../decisions/ADR-0001-four-head-disjoint.md)) | spread of heads |
 | `shallow-nll` | frozen body, 4 heads on all frames, trained jointly with a Gaussian NLL | spread of heads |
+| `lastlayer-frozen`, `lastlayer-finetuned` | 4 last-layer weight vectors on a fixed model (the probe; committee member 123), trained jointly with the loss of `shallow-nll`; exploratory, once, at 1,000 labels (ADR-0009, 2026-12-31) | spread of members |
 | `frozen-probe` | frozen body, 1 head on all frames | none; accuracy control |
 | `llpr` | last-layer prediction rigidity on the probe | analytic σ |
 | `zero-shot` | none | accuracy reference |
