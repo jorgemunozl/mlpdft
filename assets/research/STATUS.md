@@ -1,6 +1,6 @@
 ---
 status: active
-date: 2026-12-17
+date: 2026-12-30
 phase: 2
 owner: jorge
 ---
@@ -56,13 +56,13 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 
 | Question | Why it is open | Next action |
 |---|---|---|
-| Do the 142 K replicas sample the training pool's configurations? | Stage 5 not run yet | Submit stage 5; apply the match rule of [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
+| Do the 142 K replicas sample the training pool's configurations? | Stage 5 was sent to the cluster on 2026-12-17; no output by 2026-12-30 | When it arrives, apply the match rule of [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
 | Is the frozen body or the head split the bottleneck? | Only the 1,000-label pipeline check exists (seed set 1) | Train the other nodes; compare probe, MHC and committee on the test replicas |
 | Does uncertainty improve acquisition? | Deferred to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)) | None for paper 1 |
 
 ## Next
 
-Updated 2026-12-19. The baseline trains on data that already exists (the
+Updated 2026-12-30. The baseline trains on data that already exists (the
 40 Ry training pool and the shift sets); only calibration and the
 in-distribution test wait for the replicas.
 
@@ -89,9 +89,9 @@ in-distribution test wait for the replicas.
    ADR-0008 safeguard and the trend check fails; the replicas are kept with
    that caveat (ADR-0008 note 2026-12-15). They are a thermal shift, not
    in-distribution data: the training run samples 142 K (note 2026-12-16).
-4. Stage 5: 6 bulk replicas at 142 K for calibration and test, to submit on
-   the cluster ([`run_qe_stage5.md`](../runs/run_qe_stage5.md)). When they
-   arrive: `cluster_inventory.py ingest`, then `replica_match_check.py`, then
+4. Stage 5: 6 bulk replicas at 142 K for calibration and test, sent to the
+   cluster on 2026-12-17 ([`run_qe_stage5.md`](../runs/run_qe_stage5.md)); no
+   output by 2026-12-30. When they arrive: `cluster_inventory.py ingest`, then `replica_match_check.py`, then
    the dataset build with the thermal shift set.
 5. Evaluation-only rerun of the baseline once the stage 5 replicas arrive:
    calibration, the in-distribution test and the leakage comparison.
