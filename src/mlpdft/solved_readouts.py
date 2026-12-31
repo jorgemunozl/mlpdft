@@ -38,6 +38,8 @@ import hashlib
 import json
 import math
 import shutil
+import subprocess
+import sys
 import time
 from copy import deepcopy
 from pathlib import Path
@@ -132,12 +134,13 @@ def fingerprint(frames: Sequence[Atoms]) -> str:
 
 
 def batch_features(model, spec: LastLayer, data: list, device: str, head=None,
-                   seconds: dict[str, float] | None = None) -> dict[str, np.ndarray]:
+                   seconds: dict[str, float] | None = None, own: bool = True) -> dict[str, np.ndarray]:
     """Features and derivatives of a batch of frames.
 
     ``J`` (d, 3N) and ``f`` (frames, d) belong to ``model``'s own hidden layer.
     With ``head``, a model that differs from ``model`` only in its readouts,
-    ``J_head`` and ``f_head`` are the rows of that head's hidden layer.
+    ``J_head`` and ``f_head`` are the rows of that head's hidden layer; without
+    ``own`` nothing else is computed.
     ``F_rest``, ``E_rest``: the part of the forces and energies that no
     last-layer weight touches.
     """
@@ -169,17 +172,18 @@ def batch_features(model, spec: LastLayer, data: list, device: str, head=None,
         for hook in hooks:
             hook.remove()
     groups = {"scalar_rows": captured["scalars"][:, blocks["linear_scalars"]["indices"]],
-              "hidden_rows": captured["hidden"][:, blocks["nonlinear_hidden"]["indices"]]}
+              "hidden_rows": captured["hidden"][:, blocks["nonlinear_hidden"]["indices"]]} if own else {}
     if head is not None:
         readout = head.readouts[blocks["nonlinear_hidden"]["readout"]]
         groups["head_rows"] = readout.non_linearity(readout.linear_1(captured["last"]))
     n_frames = len(data)
     per_frame = lambda phi: torch.zeros(n_frames, phi.shape[1], dtype=phi.dtype, device=phi.device).index_add_(
         0, batch["batch"], phi.detach()).cpu().numpy().astype(float)
-    (grad_e,) = torch.autograd.grad(out["energy"].sum(), positions, retain_graph=True)
-    forces = -grad_e.detach().cpu().numpy().astype(float).ravel()
-    rest = np.zeros_like(forces)
-    if "pair" in captured:
+    if own:
+        (grad_e,) = torch.autograd.grad(out["energy"].sum(), positions, retain_graph=True)
+        forces = -grad_e.detach().cpu().numpy().astype(float).ravel()
+        rest = np.zeros_like(forces)
+    if own and "pair" in captured:
         (grad_pair,) = torch.autograd.grad(captured["pair"].sum(), positions, retain_graph=True)
         rest = -spec.scale * grad_pair.detach().cpu().numpy().astype(float).ravel()
     now = lap("forward", begun)
@@ -188,10 +192,12 @@ def batch_features(model, spec: LastLayer, data: list, device: str, head=None,
         rows[name] = _rows(phi.sum(dim=0), positions, 1).detach().cpu().numpy().astype(np.float32 if phi.dtype == torch.float32 else float)
         sums[name] = per_frame(phi)
         now = lap(name, now)
-    result = {"J": np.concatenate([rows["scalar_rows"], rows["hidden_rows"]]),
-              "f": np.concatenate([sums["scalar_rows"], sums["hidden_rows"]], axis=1),
-              "forces": forces, "F_rest": rest}
-    result["E_rest"] = out["energy"].detach().cpu().numpy().astype(float).ravel() - result["f"] @ spec.weights
+    result = {}
+    if own:
+        result = {"J": np.concatenate([rows["scalar_rows"], rows["hidden_rows"]]),
+                  "f": np.concatenate([sums["scalar_rows"], sums["hidden_rows"]], axis=1),
+                  "forces": forces, "F_rest": rest}
+        result["E_rest"] = out["energy"].detach().cpu().numpy().astype(float).ravel() - result["f"] @ spec.weights
     if head is not None:
         result["J_head"], result["f_head"] = rows["head_rows"], sums["head_rows"]
     return result
@@ -199,8 +205,11 @@ def batch_features(model, spec: LastLayer, data: list, device: str, head=None,
 
 def set_features(model, spec: LastLayer, frames: Sequence[Atoms], device: str, batch_size: int = 16,
                  heads: Sequence | None = None, quarters: Sequence[np.ndarray] | None = None,
-                 label: str = "", log=print) -> dict[str, np.ndarray]:
-    """Features of a set, columns in frame order; ``quarters[k]`` are the frames of ``heads[k]``."""
+                 label: str = "", log=print, own: bool = True) -> dict[str, np.ndarray]:
+    """Features of a set, columns in frame order; ``quarters[k]`` are the frames of ``heads[k]``.
+
+    Without ``own`` only the rows of the random heads are computed.
+    """
     data = frames_to_data(model, frames, spec.head)
     size = np.array([3 * len(a) for a in frames])
     ends = np.cumsum(size)
@@ -215,7 +224,7 @@ def set_features(model, spec: LastLayer, frames: Sequence[Atoms], device: str, b
         while start < len(members):
             chosen = members[start:start + batch_size]
             try:
-                part = batch_features(model, spec, [data[i] for i in chosen], device, head, seconds)
+                part = batch_features(model, spec, [data[i] for i in chosen], device, head, seconds, own)
             except torch.cuda.OutOfMemoryError:
                 if batch_size == 1:
                     raise
@@ -238,12 +247,27 @@ def set_features(model, spec: LastLayer, frames: Sequence[Atoms], device: str, b
             if time.perf_counter() - reported > 60 or done == len(frames):
                 reported = time.perf_counter()
                 log(f"[solved] {label}: derivatives of {done}/{len(frames)} frames, {reported - begun:.0f} s")
+    if not own:
+        return {**out, "seconds": np.array(json.dumps(seconds))}
     worst = float(np.max(np.abs(spec.weights @ out["J"] + out["F_rest"] - out["forces"])))
     if worst > 1e-3:
         raise RuntimeError(f"w^T J + F_rest misses the model's forces by {worst:.2e} eV/A")
     out.update(reference=np.concatenate([f.ravel() for f in reference_forces(frames)]), size=size,
                seconds=np.array(json.dumps(seconds)), fingerprint=np.array(fingerprint(frames)),
                max_abs_reconstruction_error=np.array(worst))
+    return out
+
+
+def take_frames(features: dict[str, np.ndarray], chosen: Sequence[int]) -> dict[str, np.ndarray]:
+    """The features of some frames of a set, with their share of the computing time."""
+    size, chosen = features["size"], np.asarray(chosen)
+    ends = np.cumsum(size)
+    columns = np.concatenate([np.arange(ends[i] - size[i], ends[i]) for i in chosen])
+    share = float(size[chosen].sum() / size.sum())
+    out = {key: features[key][..., columns] for key in ("J", "forces", "F_rest", "reference")}
+    out.update({key: features[key][chosen] for key in ("f", "E_rest", "size")})
+    out["max_abs_reconstruction_error"] = features["max_abs_reconstruction_error"]
+    out["seconds"] = np.array(json.dumps({k: share * v for k, v in json.loads(str(features["seconds"])).items()}))
     return out
 
 
@@ -263,6 +287,8 @@ class FeatureStore:
         path = self.folder / f"{key[:16]}.npz"
         if path.is_file():
             features = dict(np.load(path))
+            if str(features["fingerprint"]) != key:
+                raise RuntimeError(f"{path}: features of another set")
         else:
             with timing.timed({"kind": "solved_features", "set": label, "frames": len(frames),
                                "atoms": int(sum(len(a) for a in frames))}):
@@ -340,14 +366,25 @@ def _rms(x: np.ndarray) -> float:
 
 def train(model, train_frames: Sequence[Atoms], monitor_frames: Sequence[Atoms], out_dir: Path, seed: int = 123,
           device: str = "cpu", dtype: str = "float32", batch_size: int = 16, max_iterations: int = MAX_ITERATIONS,
-          provenance: dict | None = None, log=print) -> dict[str, Any]:
-    """Train the four arms; ``model`` is the single-head model of ``base_model``."""
+          provenance: dict | None = None, log=print, store: "FeatureStore | None" = None,
+          own_features: dict[str, np.ndarray] | None = None) -> dict[str, Any]:
+    """Train the four arms; ``model`` is the single-head model of ``base_model``.
+
+    ``store`` and ``own_features`` (the training frames' features, without the
+    rows of the random heads) let the nodes of a ladder share derivatives.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
-    store = FeatureStore(out_dir / "features", model.to(device), device, batch_size, log)
+    store = store or FeatureStore(out_dir / "features", model.to(device), device, batch_size, log)
     spec = store.spec
     heads = [random_head(model, seed, k).to(device) for k in range(HEADS)]
     quarters = split_heads(len(train_frames), HEADS, seed)
-    data = store.get(train_frames, "training frames", heads=heads, quarters=quarters)
+    if own_features is None:
+        data = store.get(train_frames, "training frames", heads=heads, quarters=quarters)
+    else:
+        rows = set_features(model, spec, train_frames, device, batch_size, heads, quarters, "random heads", log, own=False)
+        data = {**own_features, **rows, "seconds": np.array(json.dumps(
+            {**json.loads(str(own_features["seconds"])),
+             **{k: v for k, v in json.loads(str(rows["seconds"])).items() if k == "head_rows"}}))}
     ends = np.cumsum(data["size"])
     columns = [np.arange(e - s, e) for e, s in zip(ends, data["size"])]
     target = data["reference"] - data["F_rest"]
@@ -495,13 +532,13 @@ class Predictor:
 
 def evaluate(run_dir: Path, dataset_dir: Path, model, device: str, dtype: str = "float32", batch_size: int = 16,
              n_boot: int = 1000, max_frames: int | None = None, workers: int = 8, report_orx: bool = False,
-             log=print) -> dict:
+             log=print, features: Path | None = None) -> dict:
     """The evaluator on every set, then the probe's force error along the penalty path (descriptive)."""
     from ase.io import read
 
     from mlpdft import uq_evaluate
 
-    store = FeatureStore(run_dir / "features", model.to(device), device, batch_size, log)
+    store = FeatureStore(features or run_dir / "features", model.to(device), device, batch_size, log)
     sets = json.loads((dataset_dir / "manifest.json").read_text())["sets"]
     names = [n for n, s in sets.items() if s["role"] not in ("train", "monitor")]
     frames = {n: read(dataset_dir / f"{n}.extxyz", index=":") for n in names}
@@ -529,6 +566,105 @@ def evaluate(run_dir: Path, dataset_dir: Path, model, device: str, dtype: str = 
 
 
 # --------------------------------------------------------------------------
+# Every label count and seed set in one run
+# --------------------------------------------------------------------------
+
+
+def rung(pool_size: int, labels: int) -> np.ndarray:
+    """Pool frames of a label count, evenly spaced (the rule of ``scripts/run_shift_ladder.sh``)."""
+    if labels > pool_size:
+        raise ValueError(f"{labels} labels exceed the pool of {pool_size} frames")
+    return np.unique(np.linspace(0, pool_size - 1, labels).round().astype(int))
+
+
+def ladder(model, nodes: Sequence[str], dataset_dir: Path, run_dir: Path, evaluate_command: Sequence[str],
+           parallel: int = 3, device: str = "cuda", dtype: str = "float32", batch_size: int = 16,
+           max_iterations: int = MAX_ITERATIONS, provenance: dict | None = None, log=print) -> list[dict]:
+    """Train every ``<name>:<labels>:<seed>`` on shared derivatives.
+
+    A trained node is evaluated in its own process, at most ``parallel`` at a
+    time, while the next nodes train. ``evaluate_command`` starts this module's evaluation; ``--run-dir`` and
+    ``--features`` are added to it. Its output goes to the node's ``evaluate.log``.
+    """
+    from ase.io import read
+
+    parsed = [(name, int(labels), int(seed)) for name, labels, seed in (n.split(":") for n in nodes)]
+    store = FeatureStore(run_dir / "features", model.to(device), device, batch_size, log)
+    sets = json.loads((dataset_dir / "manifest.json").read_text())["sets"]
+    known = set(int(z) for z in model.atomic_numbers)
+    for name, meta in sets.items():  # before the evaluations, which share them
+        if meta["role"] not in ("train", "monitor"):
+            frames = read(dataset_dir / f"{name}.extxyz", index=":")
+            if set(int(z) for a in frames for z in a.numbers) <= known:
+                store.get(frames, f"{len(frames)} evaluation frames")
+    pool = read(dataset_dir / "train_pool.extxyz", index=":")
+    monitor = read(dataset_dir / "uqc_calibration.extxyz", index=":")
+    is_trained = lambda name: (run_dir / name / "arms_manifest.json").is_file()
+    is_evaluated = lambda name: (run_dir / name / "evaluation" / "metrics.json").is_file()
+    to_train = [n for n in parsed if not is_trained(n[0])]
+    waiting = [n[0] for n in parsed if is_trained(n[0]) and not is_evaluated(n[0])]
+    running: dict[str, tuple] = {}
+    failed: list[str] = []
+
+    def advance() -> None:
+        """Collect the evaluations that ended and start waiting ones."""
+        for name, (process, out) in list(running.items()):
+            if process.poll() is None:
+                continue
+            out.close()
+            del running[name]
+            if process.returncode:
+                failed.append(name)
+                log(f"[solved] node {name}: evaluation failed\n" + (run_dir / name / "evaluate.log").read_text()[-3000:])
+            else:
+                log(f"[solved] evaluated nodes: {sum(is_evaluated(n[0]) for n in parsed)}/{len(parsed)} ({name})")
+        while waiting and len(running) < parallel:
+            name = waiting.pop(0)
+            out = open(run_dir / name / "evaluate.log", "w")
+            running[name] = (subprocess.Popen([*evaluate_command, "--run-dir", str(run_dir / name),
+                                               "--features", str(store.folder)], stdout=out, stderr=subprocess.STDOUT), out)
+
+    try:
+        if to_train:
+            shared = store.get(pool, "training pool")
+        for name, labels, seed in to_train:
+            log(f"[solved] node {name}: {labels} labels, seed {seed}")
+            chosen = rung(len(pool), labels)
+            train(model, [pool[i] for i in chosen], monitor, run_dir / name, seed, device, dtype, batch_size,
+                  max_iterations, provenance, log, store, take_frames(shared, chosen))
+            log(f"[solved] trained nodes: {sum(is_trained(n[0]) for n in parsed)}/{len(parsed)}")
+            waiting.append(name)
+            advance()
+        while waiting or running:
+            advance()
+            time.sleep(0.2)
+    finally:
+        for process, _ in running.values():
+            process.terminate()
+    table = ladder_table(run_dir, parsed)
+    (run_dir / "ladder.json").write_text(json.dumps(table, indent=2))
+    if failed:
+        raise SystemExit(f"evaluation failed: {', '.join(failed)}")
+    return table
+
+
+def ladder_table(run_dir: Path, nodes: Sequence[tuple[str, int, int]]) -> list[dict]:
+    """One row per node, arm and set, from the nodes' ``metrics.json``."""
+    rows = []
+    for name, labels, seed in nodes:
+        path = run_dir / name / "evaluation" / "metrics.json"
+        if not path.is_file():
+            continue
+        for arm, entry in json.loads(path.read_text())["arms"].items():
+            for set_name, result in entry["sets"].items():
+                point = result.get("point", result)
+                if "force_rmse" in point:
+                    rows.append({"node": name, "labels": labels, "seed": seed, "arm": arm, "set": set_name, **{
+                        k: v for k, v in point.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}})
+    return rows
+
+
+# --------------------------------------------------------------------------
 # Command line
 # --------------------------------------------------------------------------
 
@@ -548,7 +684,7 @@ def foundation_path(expected: str | None = None) -> Path:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("step", choices=("train", "evaluate"))
+    ap.add_argument("step", choices=("train", "evaluate", "ladder"))
     ap.add_argument("--run-dir", required=True, type=Path)
     ap.add_argument("--dataset-dir", required=True, type=Path)
     ap.add_argument("--body", required=True, help="<file in --repo>=<sha256> of a frozen-body Li/F model")
@@ -562,15 +698,24 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--n-boot", type=int, default=1000)
     ap.add_argument("--rehearse", type=int, default=0,
                     help="first run both steps on this many training frames in a scratch folder")
+    ap.add_argument("--workers", type=int, default=8, help="processes of the bootstrap")
+    ap.add_argument("--features", type=Path, default=None, help="folder of features shared with other runs")
+    ap.add_argument("--nodes", nargs="+", default=(), help="ladder: <name>:<labels>:<seed> ...")
+    ap.add_argument("--feature-files", nargs="+", default=(),
+                    help="ladder: <file in --repo>=<sha256> ..., features an earlier run computed for the same sets")
+    ap.add_argument("--features-revision", default=None, help="ladder: revision of --feature-files")
+    ap.add_argument("--parallel", type=int, default=3, help="ladder: nodes evaluated at the same time")
     args = ap.parse_args(argv)
     from ase.io import read
 
     file, digest = args.body.split("=")
     small = fetch_base({"file": file, "sha256": digest}, args.repo, args.revision)
     model, foundation = base_model(small, foundation_path(args.foundation_sha256), args.dtype)
+    provenance = {"repo": args.repo, "revision": args.revision, "body": file, "body_sha256": digest,
+                  "foundation_sha256": args.foundation_sha256}
     if args.step == "evaluate":
         evaluate(args.run_dir, args.dataset_dir, model, args.device, args.dtype, args.batch_size, args.n_boot,
-                 report_orx=True)
+                 workers=args.workers, report_orx=args.features is None, features=args.features)
         return
     frames = read(args.dataset_dir / "train_rung.extxyz", index=":")
     monitor = read(args.dataset_dir / "uqc_calibration.extxyz", index=":")
@@ -586,9 +731,27 @@ def main(argv: list[str] | None = None) -> None:
         evaluate(scratch, args.dataset_dir, model, args.device, args.dtype, args.batch_size, 10, max_frames=2, log=quiet)
         shutil.rmtree(scratch)
         print("[solved] rehearsal on a few frames passed; its numbers mean nothing", flush=True)
-    train(model, frames, monitor, args.run_dir, args.seed, args.device, args.dtype, args.batch_size,
-          provenance={"repo": args.repo, "revision": args.revision, "body": file, "body_sha256": digest,
-                      "foundation_sha256": args.foundation_sha256})
+    if args.step == "ladder":
+        command = [sys.executable, "-m", "mlpdft.solved_readouts", "evaluate", "--dataset-dir", str(args.dataset_dir),
+                   "--body", args.body, "--repo", args.repo, "--revision", args.revision, "--device", args.device,
+                   "--dtype", args.dtype, "--n-boot", str(args.n_boot), "--workers", str(args.workers),
+                   *(["--foundation-sha256", args.foundation_sha256] if args.foundation_sha256 else [])]
+        (args.run_dir / "features").mkdir(parents=True, exist_ok=True)
+        for item in args.feature_files:
+            name, checksum = item.split("=")
+            shutil.copy(fetch_base({"file": name, "sha256": checksum}, args.repo, args.features_revision),
+                        args.run_dir / "features" / Path(name).name)
+        table = ladder(model, args.nodes, args.dataset_dir, args.run_dir, command, args.parallel, args.device, args.dtype,
+                       args.batch_size, provenance=provenance)
+        for row in table:
+            if "@" not in row["arm"]:
+                print("::orx:: " + json.dumps({"row": "results", "m": {
+                    "arm": f"{row['node']} {row['arm']}", "set": row["set"],
+                    "force_rmse_meV": round(1e3 * row["force_rmse"], 3),
+                    **{k: round(row[v], 4) for k, v in (("rho_frame", "spearman_frame"), ("miscal", "miscal_area_raw"))
+                       if v in row}}}), flush=True)
+        return
+    train(model, frames, monitor, args.run_dir, args.seed, args.device, args.dtype, args.batch_size, provenance=provenance)
 
 
 if __name__ == "__main__":
