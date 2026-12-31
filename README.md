@@ -254,3 +254,20 @@ typst compile beamer/main.typst
   (`evaluate_fitsnap_singlepoint.py`, `evaluate_dataset.py`)
 - **Hugging Face token** — only needed for `upload_ds_hf.py`
   (`export HF_TOKEN="hf_…"` or `huggingface-cli login`)
+
+---
+
+## 📄 License and citation
+
+The code and documentation are under the [MIT license](LICENSE): reuse is free,
+as long as the copyright notice stays with every copy. If you use this work,
+please cite it; `Cite this repository` on GitHub gives the reference, taken
+from [`CITATION.cff`](CITATION.cff).
+
+Files made by others keep their own license:
+
+- Pseudopotentials (`assets/quantum_expresso/**/*.UPF`):
+  [PSlibrary](https://github.com/dalcorso/pslibrary) by A. Dal Corso, GPL-2.0.
+- Fine-tuned models (`assets/research/**/*.model`): derived from a
+  [MACE foundation model](https://github.com/ACEsuit/mace-foundations), so its
+  license applies (MACE-OMAT-0: Academic Software License, no commercial use).

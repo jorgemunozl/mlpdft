@@ -10,6 +10,8 @@ name = "mlpdft"
 version = "0.0.0"
 description = "FitSNAP experiments and optional MACE-on-QE helpers"
 readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Jorge A. Muñoz-Laredo" }]
 requires-python = ">=3.10"
 dependencies = [
     # Direct dependency so [tool.uv.sources] applies; otherwise uv resolves torch
