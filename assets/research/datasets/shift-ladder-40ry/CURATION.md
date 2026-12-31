@@ -71,7 +71,10 @@ the 2026-11 QE campaign. They are not built yet.
   card. The cluster jobs stay pinned to revision `0372b788`.
 - `jorgemunozl/li-f-qe-raw-logs`: every raw pw.x log and input, compressed, with
   a table of cutoffs, thermostat, steps and joins per run.
+  Cluster user names, group folders and account numbers are replaced; nothing
+  else differs from the originals, which stay on the owner's computer.
 - The eight older Li–F datasets are marked as superseded in their cards.
+- All ten carry a CC BY 4.0 license and a citation.
 
 ## Reproduce
 
