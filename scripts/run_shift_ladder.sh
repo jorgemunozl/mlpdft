@@ -194,12 +194,21 @@ for group in "${groups[@]}"; do
       printf 'group %s: unfinished folder from an earlier attempt, training again\n' "$group"
       overwrite="--overwrite"
     fi
-    # shellcheck disable=SC2086  # EXTRA_ARGS holds several options; overwrite may be empty
-    run_step "train $group" "$py" -m mlpdft.uq_compare \
-      --train-file "$data/train_rung.extxyz" --valid-file "$data/uqc_valid.extxyz" \
-      --calibration-file "$data/uqc_calibration.extxyz" --test-file "$data/uqc_test.extxyz" \
-      --arms "$group" --seeds "$SEEDS" --output-dir "$root/train" --run-id "$gid" \
-      --device cuda $overwrite $EXTRA_ARGS || status=$?
+    if [[ $group == lastlayer-* ]]; then
+      # Last-layer shallow ensemble on a model an earlier run trained (LAST_LAYER_BASES)
+      # shellcheck disable=SC2086  # LAST_LAYER_ARGS holds several options
+      run_step "train $group" "$py" -m mlpdft.last_layer_ensemble --arm "$group" \
+        --bases "$LAST_LAYER_BASES" --repo "$RESULTS_REPO" --revision "$LAST_LAYER_REVISION" \
+        --train-file "$data/train_rung.extxyz" --analysis-file "$data/test_timeblock.extxyz" \
+        --out-dir "$root/train/$gid" --seed "${SEEDS%%,*}" --device cuda ${LAST_LAYER_ARGS:-} || status=$?
+    else
+      # shellcheck disable=SC2086  # EXTRA_ARGS holds several options; overwrite may be empty
+      run_step "train $group" "$py" -m mlpdft.uq_compare \
+        --train-file "$data/train_rung.extxyz" --valid-file "$data/uqc_valid.extxyz" \
+        --calibration-file "$data/uqc_calibration.extxyz" --test-file "$data/uqc_test.extxyz" \
+        --arms "$group" --seeds "$SEEDS" --output-dir "$root/train" --run-id "$gid" \
+        --device cuda $overwrite $EXTRA_ARGS || status=$?
+    fi
   fi
   if (( status == 0 )); then
     zero_shot=--no-zero-shot

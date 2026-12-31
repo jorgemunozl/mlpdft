@@ -283,13 +283,18 @@ def _jacobian_rows(outputs: torch.Tensor, positions: torch.Tensor,
 
 def frame_features(model, spec: LastLayer, data, device: str = "cpu",
                    jacobian: bool = True, check: bool = False) -> dict[str, np.ndarray]:
-    """Last-layer features of one frame.
+    """Last-layer features of one frame, or of a list of frames.
 
     Returns ``f`` (d,), ``J`` (d, 3N) if requested, the model energy and
     forces, and the readout-independent remainder ``E_rest``/``F_rest`` so
     ``E = w.f + E_rest`` and ``F = (w^T J).reshape(N, 3) + F_rest``.
+
+    For a list, the frames go through the model as one batch: ``J`` and the
+    forces are those of the separate frames side by side (a frame's features do
+    not depend on another frame's positions, so the derivative of their sum is
+    each frame's own), and ``f``, ``energy`` and ``E_rest`` are sums over them.
     """
-    batch = with_head(collate([data], device), spec.head_index)
+    batch = with_head(collate(data if isinstance(data, (list, tuple)) else [data], device), spec.head_index)
     batch["positions"].requires_grad_(True)
     positions = batch["positions"]
     captured: dict[int, torch.Tensor] = {}

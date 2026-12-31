@@ -36,7 +36,7 @@ import mlpdft.uq_compare as uc
 from mlpdft import convergence_check, project_run_time, timing, uq_evaluate
 
 REPO = Path(__file__).resolve().parents[1]
-NODE_ENV = REPO / "configs" / "shift_ladder" / "node.env"
+NODE_ENV = REPO / "configs" / "shift_ladder" / "scratch_committee.env"  # node.env changes with every node
 SMOKE_ENV = REPO / "configs" / "shift_ladder" / "smoke_scratch.env"
 
 

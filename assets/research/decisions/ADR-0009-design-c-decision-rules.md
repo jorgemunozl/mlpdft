@@ -9,6 +9,80 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Result 2026-12-31 (last-layer shallow ensemble): the frozen-body arms were
+> not converged.** Run `3a2d546c`, experiment node "Last-layer shallow ensemble".
+> No rule, threshold or primary comparison is changed by this entry; what to do
+> about the arms is still to be decided by the owner.
+> - **The expectation in the note below was wrong.** `lastlayer-frozen` has
+>   force RMSE 1.32 meV/Å on the time block, not one near the probe's 6.64
+>   (`shallow-nll` 4.66, `committee@k4` 1.92). Its body is the probe's.
+> - **Check.** Plain least squares on the saved derivatives, written apart from
+>   the training code, gives 1.29 with 1,000 training frames and 1.34 with 10.
+>   Every time-block frame is later in the trajectory than every training frame.
+> - **Reading.** On the training frames the best last layer on the probe's
+>   features has force RMSE 1.18 meV/Å and the probe 6.54. The second-moment
+>   matrix of the force features has an eigenvalue ratio of about 2·10¹¹, and
+>   the solution lies about 120 times the norm of the probe's weights away, so
+>   3,720 Adam steps stop far from it. Rule 1 passed the probe (4.8 % loss fall
+>   over the last quarter) because it sees slow progress, not distance from the
+>   optimum. `llpr` uses the probe; `mhc` and `shallow-nll` train readouts on
+>   the same frozen body with similar optimiser settings, so they are probably
+>   affected too (not measured).
+> - **Full fine-tunes.** `lastlayer-finetuned` reaches 1.13 meV/Å from member
+>   123's 1.97, so a fine-tuned last layer is not at its optimum either.
+> - **Away from bulk LiF both are worse than the committee** (force RMSE,
+>   `lastlayer-frozen` / `lastlayer-finetuned` / `committee@k4`): F-doped Li
+>   67.6 / 114.2 / 27.6, Li metal 48.1 / 46.3 / 14.5, interface 162.9 / 126.4 /
+>   92.6. Variable-cell bulk: 2.03 / 2.85 / 2.46.
+> - **Uncertainty.** Per-frame ρ on the time block 0.56 [0.37, 0.90] and 0.62
+>   [0.31, 0.74]. The raw spread covers 38 % and 36 % of the errors at 1σ: the
+>   variance floor of the loss (1 meV/Å) is as large as the error, and the
+>   evaluator scores the spread without it. With the floor included the
+>   coverage is 66 % and 94 % (1σ, 2σ). A refit on 250 frames with a floor of
+>   0.1 meV/Å gives a raw coverage of 73 % and 93 %.
+> - **Cost** (training of the starting model, derivatives, fit, evaluation):
+>   1.40 and 1.28 GPU-hours against 3.09 for `committee@k4`, below the 50 % of
+>   rule 6. Almost all of the added cost is the derivatives of 1,000 frames
+>   (0.44 h), and far fewer frames give the same force error.
+> - One seed, one rung, time-block set only.
+
+> **Note 2026-12-31 (last-layer shallow ensemble, exploratory).** Made before
+> its run. No rule, metric, threshold or primary comparison changes; the two
+> arms below enter no verdict and `shallow-nll` stays the shallow-ensemble arm.
+> - **Why.** `shallow-nll` took 5.1 GPU-hours to train at 1,000 labels (3.4 of
+>   warm-up, 1.7 of likelihood training), more than four committee members
+>   (about 3.0). The published shallow ensemble shares everything but
+>   the last linear layer. This run asks what that cheaper form costs and
+>   gives here.
+> - **Recipe** (`src/mlpdft/last_layer_ensemble.py`). The starting model is
+>   fixed except for the last linear map of each readout (144 weights), so the
+>   forces are linear in the trained weights. Their derivatives are computed
+>   once for the 1,000 training frames. Four weight vectors are drawn (seed
+>   123) from the last-layer posterior of the starting model, whose two
+>   constants are fitted to its force errors on the same training frames, and
+>   shifted to have the starting model as their mean. They then minimise jointly
+>   the loss of `shallow-nll` (Gaussian likelihood of the forces, variance floor
+>   10⁻⁶ eV²/Å²) by full-batch L-BFGS until it falls by less than 10⁻⁶ nats per
+>   component in 50 iterations. The last iterate is the model; no validation
+>   data are used.
+> - **Arms.** `lastlayer-frozen` starts from the frozen-body probe of
+>   `followup-1000-s1`, `lastlayer-finetuned` from committee member 123 of
+>   `L1000-s1` (run `a1184679`).
+> - **What is compared**, on every set and with the evaluator unchanged: force
+>   RMSE, per-frame and per-atom Spearman ρ, raw likelihood and coverage,
+>   against `shallow-nll`, the probe with LLPR and `committee@k4`. **Cost** is
+>   the training of the starting model plus derivatives, fit and evaluation;
+>   the derivatives of the time-block set, saved for later analysis, are timed
+>   apart and not counted. Rule 6 gives the scale: half of the cost of
+>   `committee@k4`.
+> - **Known limits, stated in advance.** The mean of the members is itself one
+>   last layer on the starting model, so its training error cannot fall below
+>   the least-squares last layer (recorded): `lastlayer-frozen` is expected near
+>   the probe (6.64 meV/Å on the time block) and not near `shallow-nll` (4.66).
+>   `lastlayer-finetuned` fits its spread to the errors of a model trained on
+>   the same frames, which may be smaller than its errors on new ones. One seed
+>   and one rung.
+
 > **Note 2026-12-20 (DFT value of the bound Schottky pair).** Made before any
 > design-C model has computed a defect energy. The defect energy still gets no
 > verdict.
