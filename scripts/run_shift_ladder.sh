@@ -194,7 +194,12 @@ for group in "${groups[@]}"; do
       printf 'group %s: unfinished folder from an earlier attempt, training again\n' "$group"
       overwrite="--overwrite"
     fi
-    if [[ $group == lastlayer-* ]]; then
+    if [[ $group == solved ]]; then
+      # The frozen-body arms with a solved last layer; a rehearsal on a few frames comes first
+      run_step "train $group" "$py" -m mlpdft.solved_readouts train --run-dir "$root/train/$gid" \
+        --dataset-dir "$data" --body "$SOLVED_BODY" --repo "$RESULTS_REPO" --revision "$SOLVED_REVISION" \
+        --foundation-sha256 "$FOUNDATION_MODEL_SHA256" --seed "${SEEDS%%,*}" --rehearse 8 || status=$?
+    elif [[ $group == lastlayer-* ]]; then
       # Last-layer shallow ensemble on a model an earlier run trained (LAST_LAYER_BASES)
       # shellcheck disable=SC2086  # LAST_LAYER_ARGS holds several options
       run_step "train $group" "$py" -m mlpdft.last_layer_ensemble --arm "$group" \
@@ -210,7 +215,11 @@ for group in "${groups[@]}"; do
         --device cuda $overwrite $EXTRA_ARGS || status=$?
     fi
   fi
-  if (( status == 0 )); then
+  if (( status == 0 )) && [[ $group == solved ]]; then
+    run_step "evaluate $group" "$py" -m mlpdft.solved_readouts evaluate --run-dir "$root/train/$gid" \
+      --dataset-dir "$data" --body "$SOLVED_BODY" --repo "$RESULTS_REPO" --revision "$SOLVED_REVISION" \
+      --foundation-sha256 "$FOUNDATION_MODEL_SHA256" || status=$?
+  elif (( status == 0 )); then
     zero_shot=--no-zero-shot
     [[ $group == zero-shot ]] && zero_shot=""
     # shellcheck disable=SC2086  # EVAL_ARGS holds several options
