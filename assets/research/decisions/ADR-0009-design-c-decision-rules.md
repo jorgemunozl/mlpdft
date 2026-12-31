@@ -9,6 +9,43 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Result 2026-12-31 (last-layer shallow ensemble): the frozen-body arms were
+> not converged.** Run `3a2d546c`, experiment node "Last-layer shallow ensemble".
+> No rule, threshold or primary comparison is changed by this entry; what to do
+> about the arms is still to be decided by the owner.
+> - **The expectation in the note below was wrong.** `lastlayer-frozen` has
+>   force RMSE 1.32 meV/Å on the time block, not one near the probe's 6.64
+>   (`shallow-nll` 4.66, `committee@k4` 1.92). Its body is the probe's.
+> - **Check.** Plain least squares on the saved derivatives, written apart from
+>   the training code, gives 1.29 with 1,000 training frames and 1.34 with 10.
+>   Every time-block frame is later in the trajectory than every training frame.
+> - **Reading.** On the training frames the best last layer on the probe's
+>   features has force RMSE 1.18 meV/Å and the probe 6.54. The second-moment
+>   matrix of the force features has an eigenvalue ratio of about 2·10¹¹, and
+>   the solution lies about 120 times the norm of the probe's weights away, so
+>   3,720 Adam steps stop far from it. Rule 1 passed the probe (4.8 % loss fall
+>   over the last quarter) because it sees slow progress, not distance from the
+>   optimum. `llpr` uses the probe; `mhc` and `shallow-nll` train readouts on
+>   the same frozen body with similar optimiser settings, so they are probably
+>   affected too (not measured).
+> - **Full fine-tunes.** `lastlayer-finetuned` reaches 1.13 meV/Å from member
+>   123's 1.97, so a fine-tuned last layer is not at its optimum either.
+> - **Away from bulk LiF both are worse than the committee** (force RMSE,
+>   `lastlayer-frozen` / `lastlayer-finetuned` / `committee@k4`): F-doped Li
+>   67.6 / 114.2 / 27.6, Li metal 48.1 / 46.3 / 14.5, interface 162.9 / 126.4 /
+>   92.6. Variable-cell bulk: 2.03 / 2.85 / 2.46.
+> - **Uncertainty.** Per-frame ρ on the time block 0.56 [0.37, 0.90] and 0.62
+>   [0.31, 0.74]. The raw spread covers 38 % and 36 % of the errors at 1σ: the
+>   variance floor of the loss (1 meV/Å) is as large as the error, and the
+>   evaluator scores the spread without it. With the floor included the
+>   coverage is 66 % and 94 % (1σ, 2σ). A refit on 250 frames with a floor of
+>   0.1 meV/Å gives a raw coverage of 73 % and 93 %.
+> - **Cost** (training of the starting model, derivatives, fit, evaluation):
+>   1.40 and 1.28 GPU-hours against 3.09 for `committee@k4`, below the 50 % of
+>   rule 6. Almost all of the added cost is the derivatives of 1,000 frames
+>   (0.44 h), and far fewer frames give the same force error.
+> - One seed, one rung, time-block set only.
+
 > **Note 2026-12-31 (last-layer shallow ensemble, exploratory).** Made before
 > its run. No rule, metric, threshold or primary comparison changes; the two
 > arms below enter no verdict and `shallow-nll` stays the shallow-ensemble arm.
