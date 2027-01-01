@@ -9,6 +9,47 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Result 2027-01-01 (fine-tuning from the solved probe): no gain, but the
+> rule chose a learning rate so small that the model barely moved.** Run
+> `6bf27e2b`, 1,000 labels, member 123 of seed set 1. The recipe and the
+> readings are those of the note below.
+> - **Force RMSE, meV/Å:**
+>
+>   | Set | Member as trained | `probe-start` | `probe-finetuned` | Change | `probe-solved` |
+>   |---|---|---|---|---|---|
+>   | Time block | 1.97 | 1.038 | 1.025 | −1.2 % | 1.041 |
+>   | Variable-cell bulk | 2.50 | 1.537 | 1.499 | −2.5 % | 1.57 |
+>   | F-doped Li | 27.0 | 27.3 | 25.9 | −5.1 % | 23.3 |
+>   | Li metal | 14.2 | 16.2 | 16.1 | −0.9 % | 13.5 |
+>   | Interface | 90.2 | 66.7 | 69.1 | +3.7 % | 64.1 |
+>
+>   The change is against `probe-start`, which saw the same 615 distinct frames.
+>   `probe-solved` saw all 1,000. The sign of each change is the same in all
+>   four blocks of its set.
+> - **Reading fixed in advance:** 1.025 falls between 0.94 and 1.15: no gain on
+>   the training state for about six times the cost. Against its own start the
+>   fine-tune is within 10 % on the other four sets as well. Against
+>   `probe-solved` it is 11 % worse on F-doped Li and 19 % worse on Li metal,
+>   but the start already was (17 % and 20 %), so this comes from the fewer
+>   frames and not from the fine-tuning.
+> - **Why this does not close the question.** The two-epoch trial gave 1.678,
+>   0.996, 0.9666 and 0.9664 meV/Å on the training frames for 5·10⁻⁴, 10⁻⁴,
+>   2·10⁻⁵ and 4·10⁻⁶, from 0.967 at the start. The smallest rate won by 0.0001
+>   meV/Å, at the edge of the grid. With it the body's weights changed by 0.3 %
+>   (12 % for the member as trained) and the training error fell only to 0.955.
+>   The run shows that a gentle fine-tune does no harm. It does not show that a
+>   larger rate, such as 2·10⁻⁵ or 10⁻⁴ over the 51 epochs, cannot help.
+> - **The committee's rate undoes the good start.** At 5·10⁻⁴ two epochs take
+>   the training error from 0.97 to 1.68 meV/Å, most of the way to the 1.78 to
+>   1.90 of the members as trained. This points to the rate, rather than the
+>   starting model, as what sets the committee's error.
+> - **Solving the last layer again changes nothing** (1.026 on the time block):
+>   the largest penalty of the grid wins, so the fitted weights stay those of
+>   the fine-tune.
+> - **Limit.** The trainer sums the reference energies in single precision, so
+>   the start has an energy error of 0.32 meV/atom (0.02 in double precision).
+>   In the trial it was gone after two epochs.
+
 > **Note 2027-01-01 (fine-tuning from the solved probe), approved by the
 > owner.** Written before its run. Exploratory: no rule, threshold or arm of the
 > primary family changes, and no replica result has been seen.

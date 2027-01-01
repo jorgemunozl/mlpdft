@@ -45,8 +45,14 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 - **Committee with solved last layers (2027-01-01, run `f5e1e080`, 1,000 labels,
   seed set 1):** 1.16 meV/Å on the time block instead of 1.92, still above the
   probe's 1.04, and worse than before on the four other sets (F-doped Li 123
-  instead of 28). The committee keeps its original last layers. Whether a
-  fine-tune that starts from the solved probe does better is not measured.
+  instead of 28). The committee keeps its original last layers. The
+  next entry tests a fine-tune that starts from the solved probe.
+- **One member fine-tuned from the solved probe (2027-01-01, run `6bf27e2b`,
+  1,000 labels):** 1.025 meV/Å on the time block against 1.038 at its start: no
+  gain by the reading fixed in advance. The two-epoch trial chose the smallest
+  learning rate (4·10⁻⁶) and the body's weights moved by only 0.3 %, so larger
+  rates are still untested. The committee's rate (5·10⁻⁴) ruins the good start
+  within two epochs.
 - **Correlation review (2026-11-21):** the estimator is correct, but none of
   the old source runs meets its assumptions.
   - Bulk at 30 Ry is a barely damped cell oscillation that starts at
