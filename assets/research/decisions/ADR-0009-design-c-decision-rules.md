@@ -9,6 +9,33 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Note 2027-01-01 (two larger learning rates from the solved probe), approved
+> by the owner.** Written before its run. Exploratory: no rule, threshold or arm
+> of the primary family changes, and no replica result has been seen.
+> - **Why.** The result below found no gain, but with a learning rate (4·10⁻⁶)
+>   that moved the body's weights by only 0.3 %. Whether a full fine-tune can
+>   beat the frozen body needs rates that move the model.
+> - **Recipe.** The same member, frames, start, trainer, loss, batch size and 51
+>   epochs as run `6bf27e2b`, once at 2·10⁻⁵ and once at 10⁻⁴. No trial selects
+>   between them and both are reported: `probe-finetuned-2e-5` and
+>   `probe-finetuned-1e-4`, next to `probe-start`. The last layer is not solved
+>   again, because that changed nothing in `6bf27e2b`.
+> - **Check.** `probe-start` repeats the scores of run `6bf27e2b`.
+> - **Reading, fixed now,** from the time-block force RMSE of each rate (the
+>   start has 1.038 meV/Å):
+>   - below 0.94 at either rate: a full fine-tune beats the frozen body once it
+>     starts well, so the committee's recipe was poor and the paper cannot rank
+>     a frozen body above full fine-tuning;
+>   - 0.94 to 1.15 at both: no gain at any of the three rates tried over the 51
+>     epochs, for about six times the cost;
+>   - above 1.15 at a rate: that rate makes the good start worse.
+>   The other four sets are read set by set against `probe-start`, which saw the
+>   same frames; within 10 % counts as equal. A gain on the time block with a
+>   loss of more than 10 % on another set is a trade-off and is reported as one.
+> - **Limits, stated in advance.** One member, one seed, one label count. Taking
+>   the better of two rates on the test set favours fine-tuning, so "no gain" is
+>   the safer of the two conclusions, and a gain would need a second seed.
+
 > **Result 2027-01-01 (fine-tuning from the solved probe): no gain, but the
 > rule chose a learning rate so small that the model barely moved.** Run
 > `6bf27e2b`, 1,000 labels, member 123 of seed set 1. The recipe and the

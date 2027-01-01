@@ -61,6 +61,10 @@ class ProbeFinetuneTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             pf.choose({1e-3: float("inf")})
 
+    def test_rate_labels(self):
+        self.assertEqual([pf.rate_label(r) for r in (2e-5, 1e-4, 5e-4, 4e-6, 2.5e-5)],
+                         ["2e-5", "1e-4", "5e-4", "4e-6", "2.5e-5"])
+
     def test_every_step_with_a_stand_in_trainer(self):
         calls = []
 
@@ -96,6 +100,18 @@ class ProbeFinetuneTest(unittest.TestCase):
                                           target=0.9, zero_shot=False)["arms"]
             self.assertEqual(set(report), {"probe-start", "probe-finetuned", "probe-finetuned-solved"})
             json.loads((out / "probe_finetune_record.json").read_text())
+
+            calls.clear()
+            record = pf.run(self.model, self.features, self.pool, self.frames, Path(tmp) / "every", (1.0, 0.3, 1e-4), 7,
+                            trainer, "cpu", "float64", 4, every_rate=True, log=quiet)
+            self.assertEqual(calls, [(1.0, 7), (0.3, 7), (1e-4, 7)])  # every rate for all epochs, no trial
+            self.assertIsNone(record["full_runs"]["1.0"]["training_rmse"])
+            report = uq_evaluate.evaluate(Path(tmp) / "every", data, device="cpu", dtype="float64", block_steps=1000,
+                                          n_boot=10, target=0.9, zero_shot=False)["arms"]
+            self.assertEqual(set(report), {"probe-start", "probe-finetuned-3e-1", "probe-finetuned-1e-4"})
+            with self.assertRaises(RuntimeError):  # no rate left
+                pf.run(self.model, self.features, self.pool, self.frames, Path(tmp) / "none", (1.0,), 7, trainer,
+                       "cpu", "float64", 4, every_rate=True, log=quiet)
 
             def other(*arguments):
                 path, used = trainer(*arguments)

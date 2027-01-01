@@ -20,6 +20,10 @@ things differ from the committee:
 Arms, each a single model: ``probe-start`` (the starting model),
 ``probe-finetuned``, and ``probe-finetuned-solved``, the fine-tuned body with
 its last layer solved again (``mlpdft.solved_committee``).
+
+With ``--every-rate`` there is no trial: each of ``rates`` is used for the full
+number of epochs and gives an arm of its own, ``probe-finetuned-<rate>``, next
+to ``probe-start``.
 """
 
 from __future__ import annotations
@@ -108,6 +112,21 @@ def choose(errors: dict[float, float]) -> float:
     return min(finite, key=finite.get)
 
 
+def rate_label(rate: float) -> str:
+    """2e-05 -> "2e-5": the rate in the name of its arm."""
+    digits, exponent = f"{rate:.6e}".split("e")
+    return f"{float(digits):g}e{int(exponent)}"
+
+
+def write_manifest(out_dir: Path, arms: Sequence[tuple[str, str, Path]]) -> None:
+    """Single-model arms (name, method, model file). Written last: its presence marks them as trained."""
+    (out_dir / "arms_manifest.json").write_text(json.dumps({
+        "format_version": 1, "paths_relative_to": "run directory (this file's folder)",
+        "arms": {arm: {"kind": "ensemble", "method": method, "members": [
+            {"name": path.stem, "model_path": str(path.relative_to(out_dir)), "head": None}]}
+            for arm, method, path in arms}}, indent=2))
+
+
 def run_member(start: Path, shift: float, rate: float, epochs: int, out_dir: Path, seed: int, data: Path,
                extra: Sequence[str] = ()) -> tuple[Path, Path]:
     """Train the member with the committee's trainer; its model file and its bootstrap file."""
@@ -125,8 +144,10 @@ def run_member(start: Path, shift: float, rate: float, epochs: int, out_dir: Pat
 
 def run(foundation, features: dict[str, np.ndarray], pool: Sequence[Atoms], frames: Sequence[Atoms], out_dir: Path,
         rates: Sequence[float], epochs: int, trainer: Callable, device: str = "cuda", dtype: str = "float32",
-        batch_size: int = 16, provenance: dict | None = None, log=print) -> dict[str, Any]:
+        batch_size: int = 16, provenance: dict | None = None, every_rate: bool = False, log=print) -> dict[str, Any]:
     """Solved start, learning-rate screen, full fine-tune, solved last layer; writes the three arms.
+
+    With ``every_rate`` each rate gets the full fine-tune and an arm instead of a screen.
 
     ``trainer(start, shift, rate, epochs, folder)`` returns the trained model and
     the frames it was trained on, which must be ``frames``.
@@ -162,6 +183,28 @@ def run(foundation, features: dict[str, np.ndarray], pool: Sequence[Atoms], fram
             raise RuntimeError("the trainer drew other frames than the committee's member")
         return path, training_error(path, frames, device, dtype), seconds
 
+    if every_rate:
+        arms, runs = [(START, "ridge_last_layer", start_path)], {}
+        for k, rate in enumerate(rates):
+            try:
+                path, error, seconds = fine_tune(rate, epochs, out_dir / "finetune" / f"rate_{k}")
+            except subprocess.CalledProcessError as failure:
+                log(f"[probe-ft] rate {rate:g}: the trainer failed ({failure.returncode}), no arm")
+                runs[repr(rate)] = {"training_rmse": None, "seconds": None}
+                continue
+            tuned_path = out_dir / "models" / f"probe_finetuned_{rate_label(rate)}.model"
+            shutil.copy(path, tuned_path)
+            arms.append((f"{FINETUNED}-{rate_label(rate)}", "fine_tune_from_solved_probe", tuned_path))
+            runs[repr(rate)] = {"training_rmse": error, "seconds": seconds}
+            log(f"[probe-ft] full runs: {k + 1}/{len(rates)}; rate {rate:g}, {epochs} epochs in {seconds:.0f} s: "
+                f"training force RMSE {1e3 * error:.3f} meV/A")
+        if len(arms) == 1:
+            raise RuntimeError("the trainer failed at every learning rate")
+        record = {"start": start, "epochs": epochs, "full_runs": runs, "provenance": provenance or {}}
+        (out_dir / "probe_finetune_record.json").write_text(json.dumps(record, indent=2))
+        write_manifest(out_dir, arms)
+        return record
+
     screen = {}
     for k, rate in enumerate(rates):
         try:
@@ -190,12 +233,9 @@ def run(foundation, features: dict[str, np.ndarray], pool: Sequence[Atoms], fram
               "learning_rate": rate, "epochs": epochs, "finetuned_training_rmse": error, "finetune_seconds": seconds,
               "solved": fit["record"], "provenance": provenance or {}}
     (out_dir / "probe_finetune_record.json").write_text(json.dumps(record, indent=2))
-    # Written last: its presence marks the arms as trained.
-    (out_dir / "arms_manifest.json").write_text(json.dumps({
-        "format_version": 1, "paths_relative_to": "run directory (this file's folder)",
-        "arms": {arm: {"kind": "ensemble", "method": method, "members": [member(file)]} for arm, method, file in (
-            (START, "ridge_last_layer", start_path), (FINETUNED, "fine_tune_from_solved_probe", tuned_path),
-            (RESOLVED, "fine_tune_from_solved_probe_solved_last_layer", solved_path))}}, indent=2))
+    write_manifest(out_dir, [
+        (START, "ridge_last_layer", start_path), (FINETUNED, "fine_tune_from_solved_probe", tuned_path),
+        (RESOLVED, "fine_tune_from_solved_probe_solved_last_layer", solved_path)])
     return record
 
 
@@ -212,6 +252,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--rates", type=float, nargs="+", required=True)
     ap.add_argument("--epochs", type=int, default=51)
+    ap.add_argument("--every-rate", action="store_true", help="the full fine-tune at each rate instead of a trial")
     ap.add_argument("--dtype", default="float32", choices=("float32", "float64"))
     args, extra = ap.parse_known_args(argv)  # the rest are options of mlpdft.uq_compare
     from ase.io import read
@@ -228,7 +269,7 @@ def main(argv: list[str] | None = None) -> None:
     provenance = {k: str(getattr(args, k)) for k in ("repo", "frames", "frames_revision", "features", "features_revision",
                                                      "foundation_sha256", "seed")}
     run(foundation, features, pool, frames, args.run_dir, args.rates, args.epochs, trainer, dtype=args.dtype,
-        provenance=provenance, log=lambda text: print(text, flush=True))
+        provenance=provenance, every_rate=args.every_rate, log=lambda text: print(text, flush=True))
 
 
 if __name__ == "__main__":

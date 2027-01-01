@@ -220,7 +220,7 @@ for group in "${groups[@]}"; do
         --repo "$RESULTS_REPO" --frames "$MEMBER_FRAMES" --frames-revision "$MEMBER_REVISION" \
         --features "$POOL_FEATURES" --features-revision "$POOL_REVISION" \
         --foundation-sha256 "$FOUNDATION_MODEL_SHA256" --seed "${SEEDS%%,*}" --rates $FINETUNE_RATES \
-        --epochs "$FINETUNE_EPOCHS" $EXTRA_ARGS || status=$?
+        --epochs "$FINETUNE_EPOCHS" ${FINETUNE_ARGS:-} $EXTRA_ARGS || status=$?
     elif [[ $group == lastlayer-* ]]; then
       # Last-layer shallow ensemble on a model an earlier run trained (LAST_LAYER_BASES)
       # shellcheck disable=SC2086  # LAST_LAYER_ARGS holds several options
