@@ -9,6 +9,49 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Note 2027-01-01 (committee with solved last layers), approved by the owner.**
+> Written before its run. No rule, threshold or arm of the primary family
+> changes, and no replica result has been seen.
+> - **Why.** The solved frozen-body arms are more accurate than `committee@k4`
+>   (time block 1.04 against 1.92 meV/Å), but the committee's own last layers
+>   still come from Adam. The comparison therefore mixes two things: a frozen
+>   against a fine-tuned body, and a solved against an unsolved last layer.
+> - **Recipe** (`src/mlpdft/solved_committee.py`). Each of the five members of
+>   run `a1184679` (1,000 labels, seed set 1) keeps its own body and hidden
+>   readout layer. Its last layer (144 weights) is solved as in `probe-solved`:
+>   penalised least squares on the forces of the member's own training frames
+>   (its block bootstrap; a frame drawn twice counts twice), the penalty pulling
+>   towards the member's own trained last layer, chosen by five-fold
+>   cross-validation over contiguous blocks with the one-standard-error rule.
+>   Nothing else is trained and no other set is used.
+> - **Arms.** `committee-solved`, and `committee` scored again by the same run.
+> - **Checks.** (a) The saved models reproduce the linear predictions; (b)
+>   `committee` has the force errors of run `a1184679`; (c) no penalty at the
+>   edge of its grid.
+> - **Reading, fixed now,** from the time-block force RMSE of
+>   `committee-solved@k4`, the mean over the four-member subsets, against
+>   `probe-solved` (1.04 meV/Å):
+>   - above 1.73 (less than 10 % below 1.92): the last layer does not explain
+>     the gap, and fine-tuning the body costs accuracy on this data;
+>   - within 10 % of 1.04 (0.94 to 1.15): equally accurate, and the cheap
+>     methods win on cost only;
+>   - below 0.94: full fine-tuning is the more accurate, and the earlier order
+>     came from unsolved last layers;
+>   - between 1.15 and 1.73: the last layer explains part of the gap.
+>   The other four sets are reported beside it, and so is one member against the
+>   probe, because a mean of four models is more accurate than one.
+> - **Expectation.** About 1.1 on the time block and worse than the committee
+>   far from bulk LiF. This comes from a result already seen: four last layers on
+>   member 123, trained by likelihood without a penalty in run `3a2d546c`, gave
+>   1.13 on the time block, 2.85 on variable-cell bulk, 114 on F-doped Li, 46 on
+>   Li metal and 126 on the interface.
+> - **Known limit.** The body of each member was trained on the same frames that
+>   choose the penalty, so the cross-validated error is too optimistic and the
+>   penalty may come out too small for other states of matter. The error of every
+>   set along the penalty path is reported as a description.
+> - One label count and one seed set; whether `committee-solved` takes the place
+>   of `committee` anywhere is the owner's decision after the result.
+
 > **Result 2026-12-31 (solved readouts, all label counts and seed sets): the
 > error does not depend on the number of labels from 250 to 1,536.** Run
 > `51efc483`, 11 combinations; the recipe is the one of the amendment below.

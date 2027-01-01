@@ -207,6 +207,12 @@ for group in "${groups[@]}"; do
         --foundation-sha256 "$FOUNDATION_MODEL_SHA256" --rehearse 8 --nodes $SOLVED_NODES \
         ${SOLVED_FEATURES:+--feature-files $SOLVED_FEATURES --features-revision "$SOLVED_FEATURES_REVISION"} \
         ${SOLVED_ARGS:-} || status=$?
+    elif [[ $group == solved-committee ]]; then
+      # The trained members of an earlier committee with their last layers solved
+      # shellcheck disable=SC2086  # COMMITTEE_MEMBERS holds several items
+      run_step "train $group" "$py" -m mlpdft.solved_committee train --run-dir "$root/train/$gid" \
+        --dataset-dir "$data" --repo "$RESULTS_REPO" --revision "$COMMITTEE_REVISION" \
+        --source "$COMMITTEE_SOURCE" --members $COMMITTEE_MEMBERS || status=$?
     elif [[ $group == lastlayer-* ]]; then
       # Last-layer shallow ensemble on a model an earlier run trained (LAST_LAYER_BASES)
       # shellcheck disable=SC2086  # LAST_LAYER_ARGS holds several options
@@ -234,6 +240,11 @@ for group in "${groups[@]}"; do
     run_step "evaluate $group" "$py" -m mlpdft.uq_evaluate --run-dir "$root/train/$gid" \
       --dataset-dir "$data" --device cuda --report-orx --orx-rows-only $zero_shot ${EVAL_ARGS:-} \
       || status=$?
+  fi
+  if (( status == 0 )) && [[ $group == solved-committee ]]; then
+    # Descriptive: the error along the penalty path; it never fails the group
+    run_step "path $group" "$py" -m mlpdft.solved_committee path --run-dir "$root/train/$gid" \
+      --dataset-dir "$data" || printf 'penalty path of %s did not finish\n' "$group"
   fi
   if (( status == 0 )); then
     completed+=("$group")
