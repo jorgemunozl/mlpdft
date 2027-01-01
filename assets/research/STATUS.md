@@ -1,6 +1,6 @@
 ---
 status: active
-date: 2026-12-31
+date: 2027-01-01
 phase: 2
 owner: jorge
 ---
@@ -42,6 +42,11 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
   (probe 1.04 meV/Å on the time block), so it is set by the frozen body and not
   by the labels. These arms need no cluster job. The committee and the snapshots
   at the other label counts and seed sets still wait for the cluster.
+- **Committee with solved last layers (2027-01-01, run `f5e1e080`, 1,000 labels,
+  seed set 1):** 1.16 meV/Å on the time block instead of 1.92, still above the
+  probe's 1.04, and worse than before on the four other sets (F-doped Li 123
+  instead of 28). The committee keeps its original last layers. Whether a
+  fine-tune that starts from the solved probe does better is not measured.
 - **Correlation review (2026-11-21):** the estimator is correct, but none of
   the old source runs meets its assumptions.
   - Bulk at 30 Ry is a barely damped cell oscillation that starts at

@@ -9,6 +9,54 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Result 2027-01-01 (committee with solved last layers): the last layer
+> explains most of the gap on the time block, not all of it, and solving it
+> ruins the committee away from the training state.** Run `f5e1e080`, 1,000
+> labels, seed set 1. The recipe and the readings are those of the note below.
+> - **Force RMSE, meV/Å:**
+>
+>   | Set | `committee@k4` | `committee-solved@k4` | `probe-solved` |
+>   |---|---|---|---|
+>   | Time block | 1.92 | 1.16 | 1.04 |
+>   | Variable-cell bulk | 2.46 | 3.29 | 1.57 |
+>   | F-doped Li | 27.6 | 123.3 | 23.3 |
+>   | Li metal | 14.5 | 66.1 | 13.5 |
+>   | Interface | 92.6 | 143.2 | 64.1 |
+>
+> - **Reading fixed in advance:** 1.158 falls between 1.15 and 1.73, close to
+>   the lower limit: the last layer explains part of the gap (87 % of it).
+>   The rest is small but steady: all five members together minus the probe is
+>   0.12 meV/Å, 95 % block-bootstrap interval 0.10 to 0.13 over only four time
+>   blocks, and the probe is lower in all four. On every other set the probe is
+>   lower in every block.
+> - **The fine-tuned bodies are the worse features here.** With its last layer
+>   solved each body still fits its own training frames less well than the
+>   foundation model's body (1.12 to 1.14 against 0.97 meV/Å). One member with a
+>   solved last layer has 1.15 to 1.18 on the time block.
+> - **No penalty saves it.** Along the penalty path (eight values, one per two
+>   decades, mean of five members) the smallest error on each set is 1.13 / 2.19
+>   / 26.6 / 13.6 / 69.5, never below the probe's. The penalty that is best far
+>   from bulk gives 1.74 to 1.90 on the time block. Cross-validation on frames
+>   the body was trained on chose a penalty too small for the other sets, as the
+>   note below expected.
+> - **Uncertainty.** The raw spread of the solved committee still covers 7 % of
+>   the time-block errors at 1σ (6 % as trained, 69 % for `llpr-solved`). On the
+>   variable-cell bulk the per-frame ρ is 0.96 (0.63 as trained), beside errors
+>   that are a third larger.
+> - **Checks.** All pass: saved models within 0.03 meV/Å (RMS) of the linear
+>   predictions, `committee` equal to run `a1184679` on every set, no penalty at
+>   the edge of its grid.
+> - **What it does not show.** That a frozen body beats full fine-tuning in
+>   general. It shows it for this recipe, which starts from the foundation
+>   model's last layer and trains body and last layer together for 51 epochs.
+>   Its training error (1.78 to 1.90) is above the probe's, so the recipe stops
+>   short of what the model can fit. Starting the fine-tune from the solved
+>   probe is the known remedy for fine-tuning that distorts pretrained features
+>   (https://www.alphaxiv.org/abs/2202.10054) and was not tried.
+> - **Use.** `committee` stays the reference arm with its original last layers:
+>   solving them makes it worse on four of five sets.
+> - **Cost.** 5 A40 minutes per member for derivatives and fit.
+
 > **Note 2027-01-01 (committee with solved last layers), approved by the owner.**
 > Written before its run. No rule, threshold or arm of the primary family
 > changes, and no replica result has been seen.
