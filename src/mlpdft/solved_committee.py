@@ -35,9 +35,10 @@ from mlpdft import timing
 from mlpdft.last_layer_ensemble import fetch_base
 from mlpdft.llpr import LastLayer, _rows, last_layer
 from mlpdft.mace_batches import collate, frames_to_data, load_model, reference_forces, with_head
-from mlpdft.solved_readouts import MODEL_TOLERANCE, _rms, _save_model, fingerprint, fit_ridge, set_features, take_frames
+from mlpdft.solved_readouts import _rms, _save_model, fingerprint, fit_ridge, set_features, take_frames
 
 TRAINED, SOLVED = "committee", "committee-solved"
+MODEL_TOLERANCE = 1e-4  # eV/A, RMS: rounding of a saved model; 2.5e-5 for member 123 on a CPU
 PATH_STEP = 8  # the descriptive path takes every 8th penalty of the grid: one per two decades
 
 

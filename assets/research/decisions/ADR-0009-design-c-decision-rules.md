@@ -25,9 +25,9 @@ superseded_by: —
 >   cross-validation over contiguous blocks with the one-standard-error rule.
 >   Nothing else is trained and no other set is used.
 > - **Arms.** `committee-solved`, and `committee` scored again by the same run.
-> - **Checks.** (a) The saved models reproduce the linear predictions; (b)
->   `committee` has the force errors of run `a1184679`; (c) no penalty at the
->   edge of its grid.
+> - **Checks.** (a) The saved models reproduce the linear predictions within
+>   0.1 meV/Å (RMS); (b) `committee` has the force errors of run `a1184679`; (c)
+>   no penalty at the edge of its grid.
 > - **Reading, fixed now,** from the time-block force RMSE of
 >   `committee-solved@k4`, the mean over the four-member subsets, against
 >   `probe-solved` (1.04 meV/Å):
@@ -45,6 +45,10 @@ superseded_by: —
 >   member 123, trained by likelihood without a penalty in run `3a2d546c`, gave
 >   1.13 on the time block, 2.85 on variable-cell bulk, 114 on F-doped Li, 46 on
 >   Li metal and 126 on the interface.
+> - **Seen while testing the code,** after the recipe and the readings were
+>   committed (5bdf501) and with nothing changed since: member 123 on the
+>   derivatives saved by `3a2d546c` goes from 1.97 to 1.18 meV/Å on the time
+>   block (training 1.12, cross-validated 1.15).
 > - **Known limit.** The body of each member was trained on the same frames that
 >   choose the penalty, so the cross-validated error is too optimistic and the
 >   penalty may come out too small for other states of matter. The error of every
