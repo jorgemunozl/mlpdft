@@ -35,15 +35,15 @@ superseded_by: —
 >   solved last layer has 1.15 to 1.18 on the time block.
 > - **No penalty saves it.** Along the penalty path (eight values, one per two
 >   decades, mean of five members) the smallest error on each set is 1.13 / 2.19
->   / 26.6 / 13.6 / 69.5, never below the probe's. The penalty that is best far
->   from bulk gives 1.74 to 1.90 on the time block. Cross-validation on frames
+>   / 26.6 / 13.6 / 69.5, never below the probe's. The penalties that are best
+>   on the other four sets give 1.43 to 1.90 on the time block. Cross-validation on frames
 >   the body was trained on chose a penalty too small for the other sets, as the
 >   note below expected.
 > - **Uncertainty.** The raw spread of the solved committee still covers 7 % of
 >   the time-block errors at 1σ (6 % as trained, 69 % for `llpr-solved`). On the
 >   variable-cell bulk the per-frame ρ is 0.96 (0.63 as trained), beside errors
 >   that are a third larger.
-> - **Checks.** All pass: saved models within 0.03 meV/Å (RMS) of the linear
+> - **Checks.** All pass: saved models within 0.04 meV/Å (RMS) of the linear
 >   predictions, `committee` equal to run `a1184679` on every set, no penalty at
 >   the edge of its grid.
 > - **What it does not show.** That a frozen body beats full fine-tuning in
