@@ -42,7 +42,8 @@ PATH_STEP = 8  # the descriptive path takes every 8th penalty of the grid: one p
 
 
 def frozen(path: Path, device: str, dtype: str):
-    model = load_model(path, device, dtype)
+    # Loaded on the CPU first: a model read straight onto a GPU is saved in a form that needs one.
+    model = load_model(path, "cpu", dtype).to(device)
     for parameter in model.parameters():
         parameter.requires_grad_(False)
     return model
