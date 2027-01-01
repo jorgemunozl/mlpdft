@@ -213,6 +213,14 @@ for group in "${groups[@]}"; do
       run_step "train $group" "$py" -m mlpdft.solved_committee train --run-dir "$root/train/$gid" \
         --dataset-dir "$data" --repo "$RESULTS_REPO" --revision "$COMMITTEE_REVISION" \
         --source "$COMMITTEE_SOURCE" --members $COMMITTEE_MEMBERS || status=$?
+    elif [[ $group == probe-finetune ]]; then
+      # One committee member fine-tuned in full from the foundation model with its last layer solved
+      # shellcheck disable=SC2086  # the settings hold several items
+      run_step "train $group" "$py" -m mlpdft.probe_finetune --run-dir "$root/train/$gid" --dataset-dir "$data" \
+        --repo "$RESULTS_REPO" --frames "$MEMBER_FRAMES" --frames-revision "$MEMBER_REVISION" \
+        --features "$POOL_FEATURES" --features-revision "$POOL_REVISION" \
+        --foundation-sha256 "$FOUNDATION_MODEL_SHA256" --seed "${SEEDS%%,*}" --rates $FINETUNE_RATES \
+        --epochs "$FINETUNE_EPOCHS" $EXTRA_ARGS || status=$?
     elif [[ $group == lastlayer-* ]]; then
       # Last-layer shallow ensemble on a model an earlier run trained (LAST_LAYER_BASES)
       # shellcheck disable=SC2086  # LAST_LAYER_ARGS holds several options

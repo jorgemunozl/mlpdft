@@ -849,6 +849,10 @@ def parse_args() -> argparse.Namespace:
         help=f"Run directory name (default: {DEFAULT_RUN_ID}; 'lif_uq_mhc_smoke' with --smoke-test)",
     )
     parser.add_argument("--model-key", default="mace_omat_medium")
+    parser.add_argument(
+        "--foundation-file", type=Path, default=None,
+        help="Start from this model file instead of the registry's for --model-key (same architecture)",
+    )
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--dtype", choices=("float32", "float64"), default="float64")
     parser.add_argument("--epochs", type=int, default=150)
@@ -3234,6 +3238,12 @@ def main() -> None:
             "--warm-start-readout is force-only: pass --energy-weight 0. The "
             "foundation readout uses a different E0 reference from the QE data."
         )
+    if options.foundation_file is not None:
+        start = options.foundation_file.expanduser().resolve()
+        if not start.is_file():
+            raise SystemExit(f"--foundation-file: {start} does not exist")
+        MODEL_REGISTRY[options.model_key].path = start
+        print(f"[uq_compare] starting model: {start}")
     check_seed_count(arms, options.seeds, options.skip_multihead, options.first_member_only)
     if options.first_member_only:
         print(

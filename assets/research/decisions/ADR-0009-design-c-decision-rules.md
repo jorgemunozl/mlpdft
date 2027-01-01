@@ -9,6 +9,42 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Note 2027-01-01 (fine-tuning from the solved probe), approved by the
+> owner.** Written before its run. Exploratory: no rule, threshold or arm of the
+> primary family changes, and no replica result has been seen.
+> - **Why.** The result below leaves one objection open: the committee was
+>   trained badly. Its training loss jumps about 40-fold in the first step and
+>   barely moves between the third and the last of its 51 epochs, and it ends
+>   above the frozen probe's training error. Probing first and fine-tuning
+>   afterwards is the published remedy
+>   (https://www.alphaxiv.org/abs/2202.10054).
+> - **Recipe** (`src/mlpdft/probe_finetune.py`). Member 123 of run `a1184679`
+>   again, on its own block bootstrap, with the committee's trainer, loss,
+>   batch size and 51 epochs. Two things differ. (1) It starts from the
+>   foundation model with its last layer solved on the member's own frames (the
+>   rule of `probe-solved`); the reference energies take out that model's mean
+>   energy error on those frames (−3.4547 instead of −3.0810 eV/atom). (2) The
+>   learning rate: 5·10⁻⁴ (the committee's), 10⁻⁴, 2·10⁻⁵ and 4·10⁻⁶ are each
+>   tried for two epochs, and the one with the lowest force error on the
+>   member's training frames is used for the 51.
+> - **Arms,** one model each: `probe-start`, `probe-finetuned`, and
+>   `probe-finetuned-solved` (its last layer solved again, descriptive).
+> - **Check.** MACE's own first evaluation shows a force error near the probe's
+>   and an energy error near zero: the training starts from the given model.
+> - **Reading, fixed now,** from the time-block force RMSE of `probe-finetuned`
+>   against the solved probe (1.04 meV/Å; the member as trained has 1.97):
+>   - below 0.94: a full fine-tune beats the frozen body once it starts well,
+>     so the committee's recipe was poor and the paper cannot rank a frozen body
+>     above full fine-tuning;
+>   - 0.94 to 1.15: no gain on the training state for about six times the cost;
+>   - above 1.15: fine-tuning makes a good start worse.
+>   The other four sets are read the same way, set by set, within 10 % of the
+>   probe's error counting as equal. A gain on the time block with a loss on
+>   them is a trade-off and is reported as one.
+> - **Limits, stated in advance.** One member, one seed, one label count, four
+>   learning rates, and a two-epoch trial favours small rates. A good result
+>   says the recipe can be better, not what a committee of such models gives.
+
 > **Result 2027-01-01 (committee with solved last layers): the last layer
 > explains most of the gap on the time block, not all of it, and solving it
 > ruins the committee away from the training state.** Run `f5e1e080`, 1,000
