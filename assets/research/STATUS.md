@@ -36,8 +36,12 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 - **Solved readouts at 1,000 labels, seed set 1 (2026-12-31, run `03fc4871`):**
   time-block force RMSE 1.04 meV/Å for `probe-solved`, 1.10 for
   `shallow-solved`, 1.21 for `mhc-solved`, against 1.92 for four committee
-  members. The checks of the amendment pass; the other 11 combinations of label
-  count and seed set are running (run `f254540e`).
+  members. The checks of the amendment pass.
+- **Solved readouts at every label count and seed set (2026-12-31, run
+  `51efc483`):** the error is the same at 250, 500, 1,000 and 1,536 labels
+  (probe 1.04 meV/Å on the time block), so it is set by the frozen body and not
+  by the labels. These arms need no cluster job. The committee and the snapshots
+  at the other label counts and seed sets still wait for the cluster.
 - **Correlation review (2026-11-21):** the estimator is correct, but none of
   the old source runs meets its assumptions.
   - Bulk at 30 Ry is a barely damped cell oscillation that starts at

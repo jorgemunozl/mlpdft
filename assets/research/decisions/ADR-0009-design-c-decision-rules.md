@@ -9,6 +9,46 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Result 2026-12-31 (solved readouts, all label counts and seed sets): the
+> error does not depend on the number of labels from 250 to 1,536.** Run
+> `51efc483`, 11 combinations; the recipe is the one of the amendment below.
+> Seed set 1 at 1,000 labels is run `03fc4871`. No replica result has been seen.
+> - **Force RMSE, meV/Å,** at 250 / 500 / 1,000 / 1,536 labels, mean of three
+>   seed sets (the probe is the same in every seed set):
+>
+>   | Set | `probe-solved`, `llpr-solved` | `shallow-solved` | `mhc-solved` | `committee@k4`, 1,000 labels, one seed set |
+>   |---|---|---|---|---|
+>   | Time block | 1.04 / 1.04 / 1.04 / 1.04 | 1.09 / 1.10 / 1.10 / 1.10 | 1.24 / 1.24 / 1.24 / 1.24 | 1.92 |
+>   | Variable-cell bulk | 1.57 / 1.56 / 1.57 / 1.57 | 1.68 / 1.70 / 1.69 / 1.69 | 2.05 / 2.04 / 2.06 / 2.07 | 2.46 |
+>   | F-doped Li | 23.3 / 23.8 / 23.3 / 23.1 | 29.7 / 29.3 / 29.0 / 29.7 | 56.9 / 54.9 / 54.8 / 54.5 | 27.6 |
+>   | Li metal | 13.7 / 13.8 / 13.5 / 13.6 | 17.1 / 17.1 / 15.2 / 17.1 | 25.2 / 25.2 / 25.0 / 25.7 | 14.5 |
+>   | Interface | 64.6 / 64.5 / 64.2 / 64.0 | 62.0 / 65.6 / 63.5 / 63.1 | 241.1 / 242.0 / 241.9 / 242.9 | 92.6 |
+>
+> - **Reading.** The probe has the same training and cross-validated error at
+>   every label count (0.97 and 0.99 meV/Å). 250 frames give 48,000 force
+>   components for 144 weights, so what is left is what a fixed body cannot
+>   express, not a lack of labels. This holds for frames of one trajectory; the
+>   smallest number that suffices was not measured.
+> - **Against the committee at 1,000 labels.** `probe-solved` with 250 labels is
+>   already lower on all five sets. `shallow-solved` is lower on the two bulk sets
+>   and the interface in all 12 combinations, and higher on F-doped Li and Li
+>   metal in 11 of 12. `mhc-solved` is lower on the two bulk sets in all 12 and
+>   higher on the other three in all 12.
+> - **Uncertainty.** Raw 1σ coverage on the time block stays at 0.69
+>   (`llpr-solved`), 0.73 to 0.75 (`shallow-solved`) and 0.27 to 0.29
+>   (`mhc-solved`) at every label count. On F-doped Li the per-frame ρ of
+>   `shallow-solved` runs from −0.78 to 0.72 between seed sets, so its ranking
+>   there means nothing.
+> - **Checks.** All 11 fits converged with no penalty at the edge of its grid,
+>   and all evaluations finished. The probe at 1,000 labels, computed again on
+>   another machine, has the same error as in `03fc4871` (1.0405 on the time
+>   block, at most 0.09 apart elsewhere).
+> - **Cost.** Training takes 2 to 14 A40 minutes per arm and grows with the
+>   labels (probe 1.9 at 250, 11.4 at 1,536). A committee member takes the same
+>   number of steps at every label count.
+> - **Limits.** The committee exists at one label count and one seed set, and its
+>   last layers are not at their optimum either.
+
 > **Result 2026-12-31 (solved readouts at 1,000 labels, seed set 1): the four
 > checks pass, so the other 11 combinations run.** Run `03fc4871`. The recipe
 > below was not changed after it.
