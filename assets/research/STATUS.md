@@ -101,34 +101,26 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
 | Question | Why it is open | Next action |
 |---|---|---|
 | Do the 142 K replicas sample the training pool's configurations? | Stage 5 was sent to the cluster on 2026-12-17; no output by 2026-12-30 | When it arrives, apply the match rule of [ADR-0008](decisions/ADR-0008-40ry-labels-and-md-protocol.md) (note 2026-12-17) |
-| Is the frozen body or the head split the bottleneck? | Only the 1,000-label pipeline check exists (seed set 1) | Train the other nodes; compare probe, MHC and committee on the test replicas |
+| Is the frozen body or the head split the bottleneck? | The frozen-body arms exist at every rung and seed set; the committee has to be trained again without the weight penalty | Corrected cluster nodes; compare probe, MHC and committee on the test replicas |
 | Does uncertainty improve acquisition? | Deferred to a follow-up paper ([ADR-0010](decisions/ADR-0010-active-learning-deferred.md)) | None for paper 1 |
 
 ## Next
 
-Updated 2026-12-30. The baseline trains on data that already exists (the
-40 Ry training pool and the shift sets); only calibration and the
-in-distribution test wait for the replicas.
+Updated 2027-01-01. Calibration and the in-distribution test wait for the
+replicas; the committee and the snapshots are trained again.
 
-1. `L1000-s1` ran on a rented A40 on 2026-12-18 (run `a1184679`, outputs in
-   `cluster_outputs/runpod-gpu/`). Its committee of five stands; its snapshot
-   run failed rule 2 as first written by 0.4 points, and its repeat with a
-   second burn-in cycle (run `ea7fedf3`, 2026-12-19) by 0.2 points. Same-epoch
-   members of the two runs differ by up to 5.6 %, so rule 2 was amended on
-   2026-12-19 to a fitted trend over the four members (ADR-0009 amendment of
-   that date). Both runs pass it; the node keeps `a1184679`. The cluster's 11
-   GPU nodes are submitted together from the tag `cluster-run-5` (2026-12-20;
-   waves merged 2026-12-19). It trains exactly as `cluster-run-3`; `-4` added
-   the amended rule 2, the σ floor and the QE stage 6 defect jobs, and `-5`
-   adds `scripts/cluster_run.sh`, one command that stages, runs the smoke check,
-   submits the 11 nodes after it, uploads finished nodes and resubmits stopped
-   ones. The tag was moved on 2026-12-30 (before: 1f4270a) to a script that
-   stops when staging fails, can restart after a failed smoke check and lets
-   each job try to upload its own results; the training code is the same. No cluster GPU result had
-   arrived by 2026-12-30.
-2. Baseline (1,000 labels, seed set 1): done 2026-12-03 and used as the
-   pipeline check of ADR-0009 rule 10. Its committee and snapshot run are
-   retrained at the new sizes in node `L1000-s1`.
+1. **Corrected cluster version.** All 12 nodes train the committee and the
+   snapshots again without the weight penalty, about 5.2 h each on an A40
+   (run ids `L<labels>-s<set>-wd0`, tag `cluster-run-7`, not yet set or sent). Its
+   script cancels the jobs of `cluster-run-5`, whose smoke check passed on the
+   cluster on 2027-01-01 and whose trainings have the flaw. New checks stop a
+   training whose weight penalty is not small and fail one that misses its own
+   data ([ADR-0009](decisions/ADR-0009-design-c-decision-rules.md), amendment of
+   2027-01-01). The pilot of that amendment (three trainings on rented GPUs,
+   about 3.3 GPU-hours) comes first and needs the owner's approval.
+2. **Paper and slides.** The committee and snapshot results of `a1184679` and
+   `063fa306` are open again. The places that use them wait for the corrected
+   runs.
 3. Stage 3 (5 bulk replicas) received 2026-12-15. Mean temperature passes the
    ADR-0008 safeguard and the trend check fails; the replicas are kept with
    that caveat (ADR-0008 note 2026-12-15). They are a thermal shift, not
@@ -139,6 +131,5 @@ in-distribution test wait for the replicas.
    the dataset build with the thermal shift set.
 5. Evaluation-only rerun of the baseline once the stage 5 replicas arrive:
    calibration, the in-distribution test and the leakage comparison.
-6. The other 11 nodes (rungs and seed sets; table in
-   [experiments/PLAN.md](experiments/PLAN.md)), plus any convergence control
-   that ADR-0009 rule 1 calls for.
+6. Any convergence control that ADR-0009 rule 1 calls for once the 12 nodes are
+   back (node table in [experiments/PLAN.md](experiments/PLAN.md)).

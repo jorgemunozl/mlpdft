@@ -86,28 +86,30 @@ def test_md_cut_at_max_seconds_and_restart_chain(tmp_path):
 
 def test_gpu_node_states(tmp_path):
     repo, root = make_repo(tmp_path), tmp_path / "out"
-    assert ci.gpu_node_item(repo, root, "L250-s1").status == "missing"
-    node = root / ci.GPU_DIR / "L250-s1"
+    assert ci.node_ids(repo) == ["L250-s1-wd0"]
+    (root / ci.GPU_DIR / "L250-s1").mkdir(parents=True)  # a folder of the replaced version does not count
+    assert ci.gpu_node_item(repo, root, "L250-s1-wd0").status == "missing"
+    node = root / ci.GPU_DIR / "L250-s1-wd0"
     for gid in ("zero-shot", "frozen-probe+llpr", "committee"):
         (node / gid / "evaluation").mkdir(parents=True)
         (node / gid / "evaluation" / "metrics.json").write_text("{}")
     (node / "committee" / "independent_seed_123").mkdir()
-    item = ci.gpu_node_item(repo, root, "L250-s1")
+    item = ci.gpu_node_item(repo, root, "L250-s1-wd0")
     assert item.status == "incomplete" and "1/2 members" in item.detail
     (node / "committee" / "independent_seed_124").mkdir()
     (node / "committee" / "convergence.json").write_text(json.dumps(
         [{"models": {"seed_124": {"screen_passed": False}}, "screen_passed": False}]))
     (node / "run.log").write_text("log\n")
-    item = ci.gpu_node_item(repo, root, "L250-s1")
+    item = ci.gpu_node_item(repo, root, "L250-s1-wd0")
     assert item.status == "ok" and "screen failed: seed_124" in item.detail
 
 
 def test_node_run_on_runpod_is_read_from_the_mirror(tmp_path):
     repo, root = make_repo(tmp_path), tmp_path / "out"
     run = "r-l250"
-    ci.RUNPOD_NODES["L250-s1"] = run
+    ci.RUNPOD_NODES["L250-s1-wd0"] = run
     try:
-        item = ci.gpu_node_item(repo, root, "L250-s1")
+        item = ci.gpu_node_item(repo, root, "L250-s1-wd0")
         assert item.status == "missing" and item.fetch == f"run: sync-hf {run}"
         node = root / ci.RUNPOD_DIR / run
         for gid in ("zero-shot", "frozen-probe+llpr", "committee"):
@@ -116,10 +118,10 @@ def test_node_run_on_runpod_is_read_from_the_mirror(tmp_path):
         for seed in (123, 124):
             (node / "committee" / f"independent_seed_{seed}").mkdir()
         (node / "run.log").write_text("log\n")
-        item = ci.gpu_node_item(repo, root, "L250-s1")
+        item = ci.gpu_node_item(repo, root, "L250-s1-wd0")
         assert item.status == "ok" and item.detail.startswith("RunPod run r-l250")
     finally:
-        del ci.RUNPOD_NODES["L250-s1"]
+        del ci.RUNPOD_NODES["L250-s1-wd0"]
 
 
 def test_smoke_and_restart_logs(tmp_path):

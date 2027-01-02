@@ -545,6 +545,9 @@ class EndValidationModeTest(unittest.TestCase):
             captured["run_config"] = json.loads((Path(args.work_dir) / "run_config.json").read_text())
             Path(args.model_dir).mkdir(parents=True, exist_ok=True)
             (Path(args.model_dir) / f"{args.name}.model").write_text("model")
+            Path(args.results_dir).mkdir()
+            (Path(args.results_dir) / f"{args.name}_run-1_train.txt").write_text(
+                '{"loss": 2e-6, "mode": "opt", "epoch": 0}\n{"loss": 4.5e-7, "mode": "opt", "epoch": 1}\n')
 
         class FakeConfig:
             def __init__(self, model_key, device, dtype, hyperparams, metadata):
@@ -567,6 +570,10 @@ class EndValidationModeTest(unittest.TestCase):
                 paths.append(path)
             uc._run_training(options, "job", Path(tmp) / "job", *paths, seed=1, scheduler_t0=scheduler_t0,
                              freeze=freeze, epochs=epochs if freeze else None, reinit_readout=reinit)
+            check = Path(tmp) / "job" / "training_check.json"
+            self.assertEqual(check.is_file(), freeze is None)  # the training check is for full fine-tunes
+            if freeze is None:
+                self.assertAlmostEqual(json.loads(check.read_text())["train_force_rmse"], (2 * 4.5e-7) ** 0.5)
         self.assertTrue(captured["checkpoints_dir_exists"])  # MACE saves the final model there
         self.assertEqual(captured["run_config"]["reinit_readout"], reinit)
         return captured["args"], captured["active"]
@@ -633,7 +640,7 @@ class EndValidationModeTest(unittest.TestCase):
         buffer = io.StringIO()
         with patch.object(uc, "_original_train_one_epoch", lambda **kwargs: None), \
                 contextlib.redirect_stdout(buffer):
-            uc._timed_train_one_epoch(data_loader=loader, epoch=2)
+            uc._checked_train_one_epoch(data_loader=loader, epoch=2, optimizer=SimpleNamespace(param_groups=[]))
         record = timing.parse(buffer.getvalue().splitlines())[0]
         self.assertEqual((record["kind"], record["epoch"], record["samples"]), ("mace_epoch", 2, 7))
         self.assertGreaterEqual(record["seconds"], 0.0)

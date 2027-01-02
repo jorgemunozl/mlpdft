@@ -162,6 +162,14 @@ print(f"uploaded {folder} to {repo}/{path} at revision {info.oid}")
 EOF
 }
 
+check_training() {  # check_training <group folder>: the convergence check; 3 if its training check fails
+  local status=0
+  "$py" -m mlpdft.convergence_check --enforce --run-dir "$root/train/$1" \
+    --json "$root/train/$1/convergence.json" || status=$?
+  (( status == 0 || status == 3 )) || printf 'convergence check of %s did not run\n' "$1"
+  return "$status"
+}
+
 read -r -a groups <<< "$ARM_GROUPS"
 report "{\"phase\":\"train\",\"step\":0,\"of\":${#groups[@]},\"unit\":\"arm groups\"}"
 done_groups=0
@@ -179,7 +187,9 @@ for group in "${groups[@]}"; do
   # trained again from scratch.
   if [[ -f "$root/train/$gid/evaluation/metrics.json" ]]; then
     printf 'group %s: finished on an earlier attempt, kept\n' "$group"
-    completed+=("$group")
+    check=0
+    check_training "$gid" || check=$?
+    if (( check == 3 )); then failed+=("$group (training check)"); else completed+=("$group"); fi
     done_groups=$((done_groups + 1))
     report "{\"phase\":\"train\",\"step\":$done_groups}"
     continue
@@ -254,7 +264,12 @@ for group in "${groups[@]}"; do
     run_step "path $group" "$py" -m mlpdft.solved_committee path --run-dir "$root/train/$gid" \
       --dataset-dir "$data" || printf 'penalty path of %s did not finish\n' "$group"
   fi
-  if (( status == 0 )); then
+  # The screens never fail a group; a full fine-tune that misses its own data does (training check)
+  check=0
+  [[ ! -d "$root/train/$gid" ]] || check_training "$gid" || check=$?
+  if (( status == 0 && check == 3 )); then
+    failed+=("$group (training check)")
+  elif (( status == 0 )); then
     completed+=("$group")
   elif (( status == 124 )); then
     skipped+=("$group (stopped at the deadline)")
@@ -263,9 +278,6 @@ for group in "${groups[@]}"; do
     failed+=("$group (exit $status)")
   fi
   if [[ -d "$root/train/$gid" ]]; then
-    # ADR-0009 rule 1: convergence screen from the training logs (never fails the run)
-    "$py" -m mlpdft.convergence_check --run-dir "$root/train/$gid" \
-      --json "$root/train/$gid/convergence.json" || printf 'convergence check of %s did not run\n' "$gid"
     upload "$root/train/$gid" "$run_id/$gid" || printf 'upload of %s failed; retried at the end\n' "$gid"
   fi
   done_groups=$((done_groups + 1))

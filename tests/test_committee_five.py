@@ -155,12 +155,8 @@ class NodeFileTests(unittest.TestCase):
                 self.assertEqual(schedule.total_epochs, 5 * (epochs // 3))
                 self.assertEqual(len(schedule.member_epochs), 4)
                 self.assertGreaterEqual(schedule.member_epochs[0], epochs // 3)  # after the burn-in
-                groups = env["ARM_GROUPS"].split()
-                if name == "L1000-s1":  # the other arms come from the earlier baseline folders
-                    self.assertEqual(groups, ["snapshots", "committee"])
-                else:
-                    self.assertEqual(groups, ["zero-shot", "mhc", "frozen-probe,llpr", "shallow-nll",
-                                              "snapshots", "committee"])
+                # the frozen-body arms come from the runs with solved last layers
+                self.assertEqual(env["ARM_GROUPS"].split(), ["snapshots", "committee"])
                 pins.add((env["DATA_REPO"], env["DATA_REVISION"]))
         self.assertEqual(len(pins), 1)  # scripts/stage_offline.sh stages one dataset for all
 
@@ -177,10 +173,23 @@ class NodeFileTests(unittest.TestCase):
                 values = re.findall(r"(?:^|\s)--reference-energy-shift\s+(\S+)", source_env(path)["EXTRA_ARGS"])
                 self.assertEqual(values, ["-3.08096"])
 
+    def test_every_cluster_job_trains_without_the_weight_penalty_and_checks_its_training(self):
+        """ADR-0009, 2027-01-01: MACE's default penalty outweighed the loss; the limit is the training check's."""
+        def values(path, option):
+            return re.findall(rf"(?:^|\s){option}\s+(\S+)", source_env(path)["EXTRA_ARGS"])
+
+        for path in NODES.glob("*.env"):
+            with self.subTest(file=path.name):
+                self.assertEqual(values(path, "--weight-decay"), ["0"])
+                self.assertEqual(values(path, "--train-rmse-limit"), ["1.02"])
+        smoke = ROOT / "configs" / "shift_ladder" / "smoke_cluster.env"
+        self.assertEqual(values(smoke, "--weight-decay"), ["0"])
+        self.assertEqual(values(smoke, "--train-rmse-limit"), ["1000"])  # a few epochs cannot miss it
+
     def test_cluster_smoke_trains_a_five_member_committee(self):
         env = source_env(ROOT / "configs" / "shift_ladder" / "smoke_cluster.env")
         self.assertEqual([int(s) for s in env["SEEDS"].split(",")], SEED_SETS[1])
-        self.assertIn("committee-forcefirst", env["ARM_GROUPS"].split())
+        self.assertEqual(env["ARM_GROUPS"].split(), ["snapshots", "committee"])
         args = env["EXTRA_ARGS"]
         self.assertEqual(flag(args, "--snapshot-count"), 4)
         schedule = snapshot_schedule(flag(args, "--epochs"), 4, flag(args, "--snapshot-burn-in-cycles"),

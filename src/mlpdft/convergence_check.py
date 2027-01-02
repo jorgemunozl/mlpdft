@@ -48,7 +48,21 @@ cycle. The rules, fixed before any design-C result:
    paper reports it. exp-02's committee members fell 11-44 % over their last
    quarter, so the committee is expected to need this control.
 
-``screen_passed`` false therefore means "run the control", not "invalid".
+4. **Training error, every full fine-tune** (added 2027-01-01, before any
+   node trained with the corrected recipe; ADR-0009 note of that date). Until
+   then a weight penalty that outweighed the loss had raised the training error
+   of every full fine-tune, and rules 1 to 3 passed it. Two conditions, both on
+   the mean training loss per epoch: the last epoch may lie at most 10 % above
+   the lowest one; and, where the run sets ``uq_compare --train-rmse-limit``,
+   the training force RMSE at the end, sqrt(2 loss / force weight), must not
+   exceed that limit. The nodes set it 5 % above the error of the frozen body
+   with a solved last layer on the same frames. With ``--enforce`` a failure
+   gives exit status 3.
+
+``screen_passed`` false therefore means "run the control", not "invalid";
+``training_passed`` false means that the recipe does not fit its own data.
+The numbers count the checks of this module, all of them part of rule 1 of
+ADR-0009; the record calls the fourth the training check.
 
 The rule-3 verdict (``--control``) compares the control's member with the
 original's first member on the in-distribution reference set that
@@ -82,6 +96,8 @@ NLL_FALL_MAX = 0.05        # rule 1, shallow ensemble: nats per force component
 MEMBER_SLOPE_MAX = 0.03    # rule 2 (amended 2026-12-19): fitted fall of the kept members' held-out
                            # force RMSE per cycle, relative to their mean
 CONTROL_GAIN_MAX = 0.05    # rule 3: held-out gain allowed from doubling the budget
+LOSS_RISE_MAX = 0.10       # rule 4: last epoch's training loss above the lowest epoch's
+TRAINING_FAILED = 3        # exit status with --enforce when a full fine-tune fails rule 4
 SNAPSHOT_ARM = "snapshots"  # arm name in metrics.json; its model directory is warm_snapshots
 
 
@@ -121,6 +137,30 @@ def quarter_fall(losses: np.ndarray, relative: bool = True) -> dict:
     return {"epochs": n, "quarter": q, "third": third, "last": last, "fall": float(fall)}
 
 
+def training_check(losses: np.ndarray, forces_weight: float = 1.0, rmse_limit: float | None = None) -> dict:
+    """Rule 4 on the epoch means of MACE's training loss; ``rmse_limit`` in eV/A.
+
+    At errors below the Huber threshold (10 meV/A) the loss is half the mean
+    squared force error plus a small energy term, so the RMSE given here is an
+    upper bound, about 1 % above the directly evaluated one.
+    """
+    losses = np.asarray(losses, dtype=float)
+    rise = float(losses[-1] / losses.min() - 1.0)
+    rmse = float(np.sqrt(2.0 * losses[-1] / forces_weight))
+    passed = rise <= LOSS_RISE_MAX and (rmse_limit is None or rmse <= rmse_limit)
+    return {"loss_rise": rise, "loss_rise_limit": LOSS_RISE_MAX, "train_force_rmse": rmse,
+            "train_force_rmse_limit": rmse_limit, "passed": bool(passed)}
+
+
+def training_check_text(check: dict) -> str:
+    """One line for the log."""
+    limit = check["train_force_rmse_limit"]
+    return (f"training force RMSE {1000 * check['train_force_rmse']:.3f} meV/A "
+            + (f"(limit {1000 * limit:.3f}), " if limit is not None else "(no limit set), ")
+            + f"last epoch {100 * check['loss_rise']:+.1f} % above the lowest loss "
+            f"(limit {100 * check['loss_rise_limit']:.0f} %): {'pass' if check['passed'] else 'FAIL'}")
+
+
 def snapshot_member_trend(metrics: dict) -> dict | None:
     """Rule 2: trend of the snapshot members' held-out force RMSE, or None if not evaluated.
 
@@ -146,14 +186,15 @@ def snapshot_member_trend(metrics: dict) -> dict | None:
 
 
 def check_run(run_root: Path) -> dict:
-    """Apply rules 1 and 2 to one ``uq_compare`` run directory."""
+    """Apply rules 1, 2 and 4 to one ``uq_compare`` run directory."""
     manifest = json.loads((run_root / "experiment_manifest.json").read_text(encoding="utf-8"))
+    rmse_limit = manifest.get("train_rmse_limit_eV_per_A")
     cycles = {r["name"]: int(r["cycle_epochs"]) for r in manifest.get("runs", [])
               if r.get("arm") == "snapshots" and r.get("cycle_epochs")}
     models: dict[str, dict] = {}
     for log in sorted(run_root.glob("*/results/*_train.txt")):
         name = log.parent.parent.name
-        losses = mace_epoch_losses(log)
+        losses = all_losses = mace_epoch_losses(log)
         if name in cycles:  # cosine restarts: screen the last cycle only
             losses = losses[-cycles[name]:]
         result = quarter_fall(losses)
@@ -162,6 +203,10 @@ def check_run(run_root: Path) -> dict:
         if name in cycles:
             result["note"] = f"last cycle of {cycles[name]} epochs"
         result["screen_passed"] = result["fall"] is not None and result["fall"] <= LOSS_FALL_MAX
+        config_path = log.parent.parent / "run_config.json"
+        config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else None
+        if config is not None and config.get("freeze") is None:  # the whole model was trained: rule 4
+            result["training"] = training_check(all_losses, config.get("forces_weight") or 1.0, rmse_limit)
         models[name] = result
     for log in sorted(run_root.glob("*/shallow_nll_train.jsonl")):
         name = log.parent.name
@@ -178,7 +223,8 @@ def check_run(run_root: Path) -> dict:
             result["screen_passed"] = result["screen_passed"] and w["screen_passed"]
         models[name] = result
     out: dict = {"run": str(run_root), "models": models,
-                 "screen_passed": all(m["screen_passed"] for m in models.values())}
+                 "screen_passed": all(m["screen_passed"] for m in models.values()),
+                 "training_passed": all(m["training"]["passed"] for m in models.values() if "training" in m)}
     if manifest.get("first_member_only"):  # this run is a rule-3 control: its verdict is --control's
         out["rule3_control"] = True
     metrics_path = run_root / "evaluation" / "metrics.json"
@@ -286,6 +332,8 @@ def main() -> None:
     ap.add_argument("--original", type=Path, help="rule 3: the original run's directory or metrics.json")
     ap.add_argument("--arm", help="rule 3: the arm controlled, e.g. committee-scratch")
     ap.add_argument("--json", type=Path, help="write the results here")
+    ap.add_argument("--enforce", action="store_true",
+                    help=f"exit with status {TRAINING_FAILED} if a full fine-tune fails the training check (rule 4)")
     args = ap.parse_args()
     if args.control is not None or args.original is not None:
         if args.run_dir is not None or args.control is None or args.original is None or not args.arm:
@@ -319,6 +367,8 @@ def main() -> None:
                 wfall = "n/a" if w["fall"] is None else f"{100 * w['fall']:+.1f} %"
                 print(f"  {'  its MSE warm-up':32s} {w['epochs']:4d} epochs  third-to-last-quarter fall {wfall:>12s}  "
                       f"{'pass' if w['screen_passed'] else 'still falling'}")
+            if "training" in m:
+                print(f"  {'':32s} {training_check_text(m['training'])}")
         if "snapshot_members" in result:
             s = result["snapshot_members"]
             print(f"  snapshot members on {s['set']}: fitted fall {100 * s['fall_per_cycle']:+.1f} % per cycle "
@@ -326,6 +376,8 @@ def main() -> None:
                   f"{'pass' if s['passed'] else 'fail: add a burn-in cycle (rule 2)'}")
     if args.json:
         args.json.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    if args.enforce and not all(result["training_passed"] for result in results):
+        raise SystemExit(TRAINING_FAILED)
 
 
 if __name__ == "__main__":

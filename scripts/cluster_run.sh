@@ -9,8 +9,10 @@
 #   bash scripts/cluster_run.sh --restart # after a failed smoke check: stage and
 #                                         # submit everything again
 #
-# First run: stage the environment, dataset and model (scripts/stage_offline.sh
-# with the read token), submit the smoke check, and submit the 11 nodes so that
+# First run: cancel the jobs that an earlier version of this script left in the
+# queue (they trained with a weight penalty that outweighed the loss; ADR-0009,
+# 2027-01-01), stage the environment, dataset and model (scripts/stage_offline.sh
+# with the read token), submit the smoke check, and submit the 12 nodes so that
 # they start only if the smoke check passes (SLURM cancels them otherwise). If
 # staging fails nothing is submitted, and the next run stages again.
 # Every run: upload each job that has ended (scripts/upload_results.sh with the
@@ -24,11 +26,15 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 [ -f scripts/slurm_shift_ladder.sbatch ] || { echo "cannot find the repository root" >&2; exit 2; }
 
-NODES=(L250-s1 L500-s1 L1536-s1 L250-s2 L250-s3 L500-s2 L500-s3 L1000-s2 L1000-s3 L1536-s2 L1536-s3)
-SMOKE=smoke-cluster
+# Run ids: the node, and -wd0 for its recipe without weight decay. The suffix keeps
+# the earlier version's folders in run_outputs/ from being taken for finished work.
+NODES=(L1000-s1-wd0 L250-s1-wd0 L500-s1-wd0 L1536-s1-wd0 L250-s2-wd0 L500-s2-wd0 L1000-s2-wd0 L1536-s2-wd0
+       L250-s3-wd0 L500-s3-wd0 L1000-s3-wd0 L1536-s3-wd0)
+SMOKE=smoke-cluster-wd0
 MAX_ATTEMPTS=3
 state=run_outputs/cluster_run
-jobs_file=$state/jobs.tsv   # run id, job id, attempt, log size at submission (tab-separated)
+jobs_file=$state/jobs-wd0.tsv   # run id, job id, attempt, log size at submission (tab-separated)
+earlier_jobs=$state/jobs.tsv    # the same list of the earlier version
 mkdir -p "$state/uploaded"
 touch "$jobs_file"
 
@@ -39,6 +45,18 @@ case "${1:-}" in
   "") ;;
   *) echo "usage: bash scripts/cluster_run.sh [--watch | --restart]" >&2; exit 2 ;;
 esac
+
+# ---------- jobs of the earlier version ----------
+if [ -s "$earlier_jobs" ]; then
+  held=$(squeue -h -u "$(id -un)" -o "%i") || { echo "squeue failed; try again later" >&2; exit 1; }
+  stale=$(cut -f2 "$earlier_jobs" | sort -u | grep -xF -f - <(printf '%s\n' "$held") || true)
+  if [ -n "$stale" ]; then
+    echo "== cancelling $(wc -l <<< "$stale") training jobs of the earlier version: $(xargs <<< "$stale")"
+    # shellcheck disable=SC2086  # one argument per job
+    scancel $stale || { echo "scancel failed; try again later" >&2; exit 1; }
+  fi
+  mv "$earlier_jobs" "$earlier_jobs.replaced"
+fi
 
 # ---------- settings, asked once and remembered ----------
 settings=$state/settings.env
@@ -93,7 +111,7 @@ submit() {  # submit <run id> <attempt> [sbatch options]: record and print the j
   if [ "$id" = "$SMOKE" ]; then
     env=configs/shift_ladder/smoke_cluster.env time=01:00:00
   else
-    env=configs/shift_ladder/nodes/$id.env time=24:00:00
+    env=configs/shift_ladder/nodes/${id%-wd0}.env time=12:00:00   # about 5.5 h on an A40
   fi
   job=$("${sb[@]}" --time="$time" "$@" --export="ALL,NODE_ENV=$env,RUN_ID=$id" \
     scripts/slurm_shift_ladder.sbatch)
@@ -177,7 +195,7 @@ pass() {  # returns 0 once every job has a final state
   done
   refresh
 
-  printf '\n%-14s %-9s %-4s %-38s %s\n' run job try state uploaded
+  printf '\n%-17s %-9s %-4s %-38s %s\n' run job try state uploaded
   for id in "$SMOKE" "${NODES[@]}"; do
     job="" attempt=""
     read -r job attempt _ <<< "$(latest "$id")"
@@ -207,7 +225,7 @@ pass() {  # returns 0 once every job has a final state
         up=$(upload "$id")
       fi
     fi
-    printf '%-14s %-9s %-4s %-38s %s\n' "$id" "${job:--}" "${attempt:--}" "$verdict" "$up"
+    printf '%-17s %-9s %-4s %-38s %s\n' "$id" "${job:--}" "${attempt:--}" "$verdict" "$up"
   done
   if [ "$smoke" != running ] && [ "$smoke" != done ]; then
     printf '\nThe smoke check did not pass: send the requester slurm-shift-ladder-%s.out\n' "$smoke_job"

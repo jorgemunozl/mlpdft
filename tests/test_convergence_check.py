@@ -1,7 +1,11 @@
+import contextlib
+import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -85,6 +89,57 @@ class ConvergenceCheckTests(unittest.TestCase):
             self.assertLessEqual(model["fall"], cc.NLL_FALL_MAX)  # the NLL phase alone passes
             self.assertGreater(model["warmup"]["fall"], cc.LOSS_FALL_MAX)
             self.assertFalse(model["screen_passed"])
+
+    def test_rule_4_on_the_loss_curves_of_2026_and_2027(self):
+        # (lowest epoch mean, last epoch mean) of member 123: with the weight penalty, then without
+        for lowest, last, rmse, passed in ((1.07e-6, 1.69e-6, 1.84e-3, False), (3.98e-7, 3.98e-7, 8.92e-4, True)):
+            check = cc.training_check(np.array([2e-4, lowest, last]), rmse_limit=1.02e-3)
+            self.assertAlmostEqual(check["train_force_rmse"], rmse, places=5)
+            self.assertEqual(check["passed"], passed)
+        self.assertFalse(cc.training_check(np.array([2e-4, 1.58e-6]), rmse_limit=1.02e-3)["passed"])  # member 126
+        self.assertTrue(cc.training_check(np.array([2e-4, 1.58e-6]))["passed"])  # no limit, no rise
+        self.assertFalse(cc.training_check(np.array([2e-4, 4.0e-7, 4.5e-7]))["passed"])  # 12 % above the lowest
+        self.assertFalse(cc.training_check(np.array([2e-4, float("nan")]))["passed"])
+        self.assertAlmostEqual(cc.training_check(np.array([5e-5]), forces_weight=100.0)["train_force_rmse"], 1e-3)
+
+    def _run(self, root, losses, freeze=None, limit=1.02e-3, cycle=None):
+        entry = {"name": "m", "arm": "snapshots", "cycle_epochs": cycle} if cycle else {"name": "m", "arm": "committee"}
+        (root / "experiment_manifest.json").write_text(json.dumps(
+            {"runs": [entry], "train_rmse_limit_eV_per_A": limit}))
+        write_mace_log(root / "m" / "results" / "m_train.txt", losses)
+        (root / "m" / "run_config.json").write_text(json.dumps({"freeze": freeze, "forces_weight": 1.0}))
+        [result] = cc.check(root)
+        return result
+
+    def test_rule_4_is_for_full_fine_tunes_and_sees_every_cycle(self):
+        good, bad = [1e-4, 1e-6, 4.0e-7, 4.0e-7], [1e-4, 1e-6, 1.6e-6, 1.6e-6]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(self._run(Path(tmp), good)["training_passed"])
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(self._run(Path(tmp), bad)["training_passed"])
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run(Path(tmp), bad, freeze=6)
+            self.assertNotIn("training", result["models"]["m"])
+            self.assertTrue(result["training_passed"])
+        with tempfile.TemporaryDirectory() as tmp:  # the last cycle alone does not rise, the run does
+            result = self._run(Path(tmp), [1e-4, 4e-7, 1e-5, 8e-7], limit=None, cycle=2)
+            self.assertAlmostEqual(result["models"]["m"]["training"]["loss_rise"], 1.0)
+            self.assertFalse(result["training_passed"])
+
+    def test_enforce_gives_its_own_exit_status(self):
+        for losses, status in (([1e-4, 4.0e-7], None), ([1e-4, 1.6e-6], cc.TRAINING_FAILED)):
+            with tempfile.TemporaryDirectory() as tmp:
+                self._run(Path(tmp), losses)
+                out = io.StringIO()
+                with patch.object(sys, "argv", ["convergence_check", "--enforce", "--run-dir", tmp]), \
+                        contextlib.redirect_stdout(out):
+                    if status is None:
+                        cc.main()
+                    else:
+                        with self.assertRaises(SystemExit) as caught:
+                            cc.main()
+                        self.assertEqual(caught.exception.code, status)
+                self.assertIn("pass" if status is None else "FAIL", out.getvalue())
 
     @staticmethod
     def _members(rmse):

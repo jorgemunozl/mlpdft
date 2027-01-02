@@ -58,7 +58,11 @@ GPU_DIR = "shift-ladder-gpu"
 SLURM_LOGS = "slurm-logs"
 NODES = Path("configs/shift_ladder/nodes")
 SMOKE_ENV = Path("configs/shift_ladder/smoke_cluster.env")
-SMOKE_ID = "smoke-cluster"
+# Run ids of scripts/cluster_run.sh: the node (or the smoke check) and the recipe.
+# The jobs without the suffix trained with the weight penalty and are replaced
+# (ADR-0009, 2027-01-01).
+RUN_SUFFIX = "-wd0"
+SMOKE_ID = "smoke-cluster" + RUN_SUFFIX
 SMOKE_LOG = re.compile(r"slurm-shift-ladder-.*\.out$")
 TAIL_BYTES = 200_000
 
@@ -72,9 +76,10 @@ REPLICA_JOB = re.compile(r"stage3_replicas_bulk_LiF/bulk_LiF_\w+_s(\d+)$")
 REPLICA142_JOB = re.compile(r"stage5_replicas_bulk_LiF_142K/bulk_LiF_\w+_s(\d+)$")
 
 RUNPOD_DIR = "runpod-gpu"
-# Ladder nodes that ran on a rented GPU instead of the cluster: node -> run id in
-# the results repository, mirrored into runpod-gpu/ (PLAN.md, 2026-12-18).
-RUNPOD_NODES = {"L1000-s1": "a1184679-522d-4dd4-9164-e549b30254b2"}
+# Ladder nodes that ran on a rented GPU instead of the cluster: node's run id ->
+# run id in the results repository, mirrored into runpod-gpu/. None now: L1000-s1
+# ran there (a1184679) with the weight penalty and goes to the cluster again.
+RUNPOD_NODES: dict[str, str] = {}
 HF_FILES = "HF_FILES.json"
 LEGACY_DIR = "legacy"
 DATASET_SUMS = "dataset.sha256"
@@ -363,10 +368,15 @@ def qe_items(repo: Path, root: Path) -> list[Item]:
 # ----------------------------------------------------------------- GPU checks
 
 def node_ids(repo: Path) -> list[str]:
+    """Run ids of the nodes: <node file>-wd0."""
     def key(p: Path):
         m = re.match(r"L(\d+)-s(\d+)$", p.stem)
         return (int(m.group(2)), int(m.group(1))) if m else (99, 0)
-    return [p.stem for p in sorted((repo / NODES).glob("*.env"), key=key)]
+    return [p.stem + RUN_SUFFIX for p in sorted((repo / NODES).glob("*.env"), key=key)]
+
+
+def node_env(repo: Path, run_id: str) -> dict[str, str]:
+    return parse_env(repo / NODES / f"{run_id.removesuffix(RUN_SUFFIX)}.env")
 
 
 def screen_text(conv: Path) -> str:
@@ -385,7 +395,7 @@ def screen_text(conv: Path) -> str:
 
 
 def gpu_node_item(repo: Path, root: Path, run_id: str) -> Item:
-    env = parse_env(repo / NODES / f"{run_id}.env")
+    env = node_env(repo, run_id)
     groups = env.get("ARM_GROUPS", "").split()
     seeds = [s for s in env.get("SEEDS", "").split(",") if s]
     rented = RUNPOD_NODES.get(run_id)
@@ -699,7 +709,7 @@ def write_inventory(root: Path, items: list[Item], dataset: Path | None = None) 
         "",
     ]
     for section, title in (("QE", "QE campaign 2026-11 (`qe-campaign-2026-11/`)"),
-                           ("GPU", "GPU shift-ladder campaign, tag cluster-run-5 (`shift-ladder-gpu/`)"),
+                           ("GPU", "GPU shift-ladder campaign, tag cluster-run-7 (`shift-ladder-gpu/`)"),
                            ("RunPod", "GPU runs on RunPod, mirror of the results repository (`runpod-gpu/`)"),
                            ("Legacy", "Experiments before design C (`legacy/`)"),
                            ("Dataset", "Dataset, indexed in place (`dataset.sha256`)")):
@@ -916,7 +926,7 @@ def sync_hf(repo: Path, root: Path, run_ids: list[str], all_runs: bool = False) 
     files and sizes that `check` then expects."""
     from huggingface_hub import HfApi, snapshot_download
 
-    results_repo = parse_env(repo / NODES / f"{node_ids(repo)[0]}.env")["RESULTS_REPO"]
+    results_repo = node_env(repo, node_ids(repo)[0])["RESULTS_REPO"]
     info = HfApi().model_info(results_repo, files_metadata=True)
     files: dict[str, dict[str, int]] = {}
     for s in info.siblings:

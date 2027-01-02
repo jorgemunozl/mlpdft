@@ -9,6 +9,75 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Amendment 2027-01-01 (corrected cluster nodes, training check).** Written
+> after the two results below and before any node trains with the corrected
+> recipe. No replica result has been seen.
+> - **What is trained again.** The committee and the snapshots of all 12 nodes,
+>   with `--weight-decay 0` as the only change to their recipe: same learning
+>   rate (5·10⁻⁴), batch size, epochs, seeds, bootstrap draws and evaluation.
+>   `L1000-s1` joins them because `a1184679` has the flaw. The arms on the frozen
+>   body are not trained there; they come from `03fc4871` and `51efc483`. Run ids
+>   end in `-wd0`, so no folder of the earlier version can be taken for a result
+>   of this one. `scripts/cluster_run.sh` cancels the earlier version's jobs.
+> - **Training check, new part of rule 1.** The convergence check passed every
+>   flawed training: it asks whether a loss still falls and compares a run with a
+>   longer one of itself, never with what the model should reach. Every full
+>   fine-tune must now end with (a) a training loss at most 10 % above that of
+>   its lowest epoch and (b) a training force RMSE of at most 1.02 meV/Å. The
+>   limit is 5 % above the frozen body with a solved last layer, which has 0.970
+>   to 0.971 at all four label counts. Applied to the saved runs, the check fails
+>   every committee, snapshot, random-head and from-scratch training with the
+>   penalty (1.78 meV/Å and more) and the penalised fine-tune at 10⁻⁴ (1.23). It
+>   passes the three trainings without the penalty (0.89 to 0.91).
+> - **Stop on the penalty.** `uq_compare` stops when the weight penalty exceeds
+>   1 % of the training loss, at the first step or in any later epoch. This also
+>   catches the two penalised runs at small learning rates, which pass the
+>   training check. Its default weight decay is now 0.
+> - **After a failure.** If the committee's first member fails the check, the
+>   other four are not trained and the node stops there. Snapshots that fail it
+>   are still evaluated and uploaded. Either way the node reports `failed`, and
+>   the recipe is examined before its results are used.
+> - **Audit of every other training setting.** No second error of this size.
+>   Settings kept, with their limits:
+>   - *Adam's constant (10⁻⁸)* is a hidden scale of the loss, like the weight
+>     decay. At the end of `61915c8d`, 88 % of the gradient's components are
+>     smaller than it (two frames), so late progress is slowed. See the pilot.
+>   - *The learning rate* was chosen with the penalty on. See the pilot.
+>   - *Bootstrap blocks of 5 frames* span 308, 154, 77 and 50 MD steps at 250,
+>     500, 1,000 and 1,536 labels. The committee's spread therefore changes with
+>     the label count and with the block's length in time. ADR-0007 fixed the
+>     blocks before any result, so they stay, and the paper has to state this
+>     limit.
+>   - *Single precision* rounds total energies in steps of 0.03 meV/atom. Energy
+>     errors below that are not interpreted. Forces are not affected.
+>   - *The snapshots' lowest learning rate* in each cycle differs with the label
+>     count (1.3·10⁻⁶ to 1.1·10⁻⁵).
+> - **Pilot before the nodes, reading fixed now; it needs the owner's approval
+>   of rented GPUs.** Three trainings at 1,000 labels, seed set 1:
+>   - member 123 with force and energy weights of 100 instead of 1, which equals
+>     an Adam constant of 10⁻¹⁰ (100 is MACE's default force weight);
+>   - member 123 at a learning rate of 10⁻⁴;
+>   - the snapshot run of node `L1000-s1` as it stands, which no run has tested.
+>
+>   The two variants are compared with `61915c8d` on the 385 frames of the rung
+>   that member 123's bootstrap leaves out. The monitor frames may not choose a
+>   setting (ADR-0004), and the test sets do not either. A variant replaces the
+>   recipe of all 12 nodes only if its force RMSE there is at least 10 % lower,
+>   the lower one if both are; repeats of one recipe have differed by up to
+>   5.6 %. The snapshot run has to pass the training check. Without the pilot,
+>   or with a smaller gain, the recipe above stands.
+> - **Expectation, stated in advance.** The committee's spread near bulk LiF will
+>   probably stay well below its error. The members of `61915c8d` and `ba36af4b`
+>   (10⁻⁴), trained from different starts at different rates, share most of their
+>   error on the time block: correlation 0.91, and the mean of the two models has
+>   0.95 meV/Å against 0.99 and 0.96.
+> - **What the common error is not.** It is not noise from the SCF cycle (its
+>   autocorrelation between frames 10 MD steps apart is 0.93). A periodic
+>   function of each atom's position within the DFT grid explains at most 0.5 %
+>   of its variance. On the five frames of the bulk cutoff test the models are
+>   within 0.87 to 0.95 meV/Å of the 40 Ry forces, which themselves differ by
+>   2.2 meV/Å from the 80 Ry ones.
+
 > **Result 2027-01-01 (fine-tuning from the solved probe without the weight
 > penalty): the penalty explains the rising error, and a good start gives small
 > gains on every set.** Run `ba36af4b`, 1,000 labels, member 123 of seed set 1,
@@ -1072,6 +1141,9 @@ it touches is then labelled exploratory.
        model memorises its frames, so the screen alone never fails a run.
        exp-02's committee members fell 11–44 % over their last quarter, so
        the committee is expected to need the control;
+     - *training check* (added 2027-01-01, see the note at the top): a full
+       fine-tune ends with a training loss at most 10 % above that of its
+       lowest epoch and a training force RMSE of at most 1.02 meV/Å;
    - no member, head or σ is non-finite, and no two members predict identical
      forces;
    - calibration constants come only from the calibration set, and no test or

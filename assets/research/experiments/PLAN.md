@@ -79,6 +79,27 @@ All arms start from MACE-OMAT-medium.
 
 ### Settings of the 12 nodes
 
+**Since 2027-01-01 the nodes train only the committee and the snapshots, without
+the weight penalty** (`--weight-decay 0`; [ADR-0009](../decisions/ADR-0009-design-c-decision-rules.md),
+amendment of that date). Each arm of a node comes from:
+
+| Arm | Source | State |
+|---|---|---|
+| zero-shot | `baseline-1000-s1` (the same model for every node) | done |
+| probe, LLPR, MHC and shallow ensemble, with solved last layers | `03fc4871` (1,000 labels, seed set 1), `51efc483` (the 11 other nodes) | done |
+| committee (5 members), snapshots (4) | the cluster, run ids `L<labels>-s<set>-wd0`, all 12 nodes | waits for the corrected version |
+
+The version to send is the tag `cluster-run-7`, set once the owner approves it
+([runbook](../../runs/run_shift_ladder_slurm.md)). Its script cancels the jobs of
+`cluster-run-5`, whose trainings have the flaw. One node takes about 5.2 h on an
+A40 (snapshots 1.3 h, committee 3.9 h). Before it is sent, the pilot of the
+ADR-0009 amendment may still change the force and energy weights or the learning
+rate.
+
+The rest of this section describes the nodes as planned in December. The epochs of
+the committee and the snapshots and the seed sets still hold; the columns for MHC,
+probe and shallow-nll, the source table and the tag are history.
+
 Each node changes only `LABELS`, `SEEDS` and the epoch options of
 `EXTRA_ARGS` in `configs/shift_ladder/node.env`; everything else is as in the
 baseline.

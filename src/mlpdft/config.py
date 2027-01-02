@@ -432,7 +432,7 @@ class MaceTrainingHyperparams:
         metadata={"description": "Use AMSGrad variant of Adam"},
     )
     weight_decay: float = field(
-        default=5e-7,
+        default=0.0,  # MACE's 5e-7 outweighs the loss of a fine-tune with meV/A errors (ADR-0009, 2027-01-01)
         metadata={"description": "L2 weight decay regularization"},
     )
     clip_grad: float = field(

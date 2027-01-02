@@ -89,6 +89,7 @@ from mlpdft.constants import (
 )
 from mlpdft import llpr as llpr_lib
 from mlpdft import timing
+from mlpdft.convergence_check import mace_epoch_losses, training_check, training_check_text
 from mlpdft.snapshot_schedule import SnapshotSchedule, snapshot_schedule
 from mlpdft.shallow_ensemble import (
     NLL_VARIANCE_EPS,
@@ -159,15 +160,55 @@ _TIMING_RUN: str | None = None
 _original_train_one_epoch = _mace_train.train_one_epoch
 
 
-def _timed_train_one_epoch(*args, **kwargs):
+def _checked_train_one_epoch(*args, **kwargs):
     loader = kwargs.get("data_loader")
     samples = len(loader.dataset) if loader is not None and hasattr(loader, "dataset") else None
+    penalty = _weight_penalty(kwargs["optimizer"])
     with timing.timed({"kind": "mace_epoch", "run": _TIMING_RUN,
                        "epoch": kwargs.get("epoch"), "samples": samples}):
-        return _original_train_one_epoch(*args, **kwargs)
+        result = _original_train_one_epoch(*args, **kwargs)
+    if penalty:
+        _check_weight_penalty(penalty, Path(kwargs["logger"].path), kwargs["epoch"])
+    return result
 
 
-_mace_train.train_one_epoch = _timed_train_one_epoch
+# --- Weight penalty ---------------------------------------------------------
+# MACE's default weight decay (5e-7) assumes a loss of order one. With a force
+# weight of 1 and errors of 1 meV/A the loss is 4e-7 and the penalty of a
+# foundation model 7e-3, so the optimiser shrank the weights instead of fitting
+# the data, in every full fine-tune until 2027-01-01 (ADR-0009). At the minimum
+# of loss + penalty the loss exceeds its own minimum by at most the penalty,
+# hence the limit as a share of the loss.
+PENALTY_SHARE_MAX = 0.01
+
+
+def _weight_penalty(optimizer) -> float:
+    """The optimiser's weight decay as a loss term: half the decay times the squared trained weights."""
+    return sum(
+        0.5 * group["weight_decay"] * float(parameter.detach().double().pow(2).sum())
+        for group in optimizer.param_groups if group.get("weight_decay")
+        for parameter in group["params"] if parameter.requires_grad
+    )
+
+
+def _check_weight_penalty(penalty: float, log: Path, epoch: int) -> None:
+    """Stop a training whose weight penalty is not small next to its loss.
+
+    The first epoch is judged by its first step, before any update (the loss
+    jumps on the steps after it), every later one by its mean.
+    """
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    losses = [float(r["loss"]) for r in records if r.get("mode") == "opt" and r["epoch"] == epoch]
+    loss = losses[0] if epoch == 0 else sum(losses) / len(losses)
+    if not penalty <= PENALTY_SHARE_MAX * loss:
+        raise RuntimeError(
+            f"the weight penalty ({penalty:.2e}) is {penalty / loss:.3g} times the training loss ({loss:.2e}) "
+            f"in epoch {epoch}; the limit is {PENALTY_SHARE_MAX:g}. The optimiser would shrink the weights "
+            "instead of fitting the data: pass --weight-decay 0 or a much smaller value (ADR-0009, 2027-01-01)"
+        )
+
+
+_mace_train.train_one_epoch = _checked_train_one_epoch
 
 
 # --- Frozen-body guards -----------------------------------------------------
@@ -918,11 +959,23 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--weight-decay",
         type=float,
-        default=5e-7,
+        default=0.0,
         help=(
             "L2 penalty of MACE's optimiser on the interaction and product weights "
-            "(default: 5e-7, MACE's). With a force weight of 1 that default outweighs "
-            "the loss of a model with meV/A errors (ADR-0009, result of 2027-01-01)"
+            "(default: 0; MACE's own 5e-7 outweighs the loss of a model with meV/A "
+            "errors, ADR-0009, result of 2027-01-01). A run stops if the penalty "
+            "exceeds 1%% of its training loss"
+        ),
+    )
+    parser.add_argument(
+        "--train-rmse-limit",
+        type=float,
+        default=None,
+        metavar="MEV_PER_A",
+        help=(
+            "Largest force RMSE on the training frames that a full fine-tune may end "
+            "with (training check, ADR-0009): 5%% above that of the frozen body with a solved "
+            "last layer. A committee whose first member fails is stopped (default: no limit)"
         ),
     )
     parser.add_argument(
@@ -1552,7 +1605,7 @@ def _make_hyperparams(
         "num_radial_basis": 8,
         "lora": False,
         "ema": False,
-        "weight_decay": getattr(args, "weight_decay", 5e-7),
+        "weight_decay": getattr(args, "weight_decay", 0.0),
         "lr": lr
         if lr is not None
         else (args.learning_rate if args.learning_rate is not None else 5e-4),
@@ -1731,7 +1784,7 @@ def _run_training(
     print(
         f"[uq_compare] {run_name}: forces_weight={force_weight:g}, "
         f"energy_weight={energy_weight:g}, lr={learning_rate:g}, "
-        f"weight_decay={getattr(options, 'weight_decay', 5e-7):g}, "
+        f"weight_decay={getattr(options, 'weight_decay', 0.0):g}, "
         f"patience={patience}, epochs={budget}, dtype={options.dtype}, "
         f"validation={'end' if end_only else 'every epoch'} (eval_interval={eval_interval})"
         + (", from scratch (no foundation weights)" if scratch else "")
@@ -1888,7 +1941,18 @@ def _run_training(
     model_path = run_dir / "models" / f"{run_name}.model"
     if not model_path.is_file():
         raise FileNotFoundError(f"MACE did not save the expected model: {model_path}")
+    if not frozen:
+        [log] = (run_dir / "results").glob("*_train.txt")
+        check = training_check(mace_epoch_losses(log), hyperparams.forces_weight, _rmse_limit(options))
+        (run_dir / "training_check.json").write_text(json.dumps(check, indent=2), encoding="utf-8")
+        print(f"[uq_compare] {run_name}: {training_check_text(check)}")
     return model_path
+
+
+def _rmse_limit(options: argparse.Namespace) -> float | None:
+    """``--train-rmse-limit`` in eV/A."""
+    limit = getattr(options, "train_rmse_limit", None)
+    return None if limit is None else limit / 1000.0
 
 
 def _checkpoint_epoch(path: Path) -> int | None:
@@ -3107,6 +3171,13 @@ def _train_committee(
             )
         elapsed = time.perf_counter() - started
         _cleanup_checkpoints(run_dir)
+        check_file = run_dir / "training_check.json"
+        if seed == options.seeds[0] and len(options.seeds) > 1 and check_file.is_file() \
+                and not json.loads(check_file.read_text(encoding="utf-8"))["passed"]:
+            raise RuntimeError(
+                f"{arm}: the first member fails the training check (ADR-0009, 2027-01-01), so the recipe does not fit "
+                f"its own data; the other {len(options.seeds) - 1} members are not trained. See {check_file}"
+            )
         members.append((name, model_path, None))
         if scratch:
             readout_init = "random (member seed), as every other tensor"
@@ -3679,6 +3750,7 @@ def main() -> None:
         "scratch_lr": options.scratch_lr,
         "first_member_only": options.first_member_only,
         "weight_decay": options.weight_decay,
+        "train_rmse_limit_eV_per_A": _rmse_limit(options),
         "reference_energy_shift_eV_per_atom": options.reference_energy_shift,
         "rule3_controls": controls or None,
         "mhc_epochs": mhc_epochs,

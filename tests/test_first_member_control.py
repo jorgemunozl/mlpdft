@@ -76,8 +76,8 @@ class SeedCheckTests(unittest.TestCase):
 
 
 class WeightDecayOptionTests(unittest.TestCase):
-    def test_the_option_reaches_the_optimiser_and_keeps_maces_default(self):
-        for given, expected in (([], 5e-7), (["--weight-decay", "0"], 0.0)):
+    def test_the_option_reaches_the_optimiser_and_is_off_by_default(self):
+        for given, expected in (([], 0.0), (["--weight-decay", "5e-7"], 5e-7)):
             with patch.object(sys, "argv", ["uq_compare", *given]):
                 options = uc.parse_args()
             hp = uc._make_hyperparams(options, Path("a"), Path("b"))

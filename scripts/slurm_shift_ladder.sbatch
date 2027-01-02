@@ -2,7 +2,7 @@
 # One shift-ladder node on one GPU of a SLURM cluster (runbook:
 # assets/runs/run_shift_ladder_slurm.md). Submit from the repository root:
 #   sbatch --account=<account> --partition=<gpu partition> \
-#     --export=ALL,NODE_ENV=configs/shift_ladder/nodes/L500-s1.env,RUN_ID=L500-s1 \
+#     --export=ALL,NODE_ENV=configs/shift_ladder/nodes/L500-s1.env,RUN_ID=L500-s1-wd0 \
 #     scripts/slurm_shift_ladder.sbatch
 # Runs offline by default (OFFLINE=1): compute nodes need no internet, but
 # scripts/stage_offline.sh must have run once on the login node. At its end the
