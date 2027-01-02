@@ -9,6 +9,47 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Result 2027-01-01 (two larger learning rates from the solved probe): no
+> gain, and the reason is a flaw in the training set-up: the weight penalty
+> outweighs the force loss.** Run `b34f6d86`, 1,000 labels, member 123 of seed
+> set 1. The recipe and the readings are those of the note below.
+> - **Force RMSE, meV/Å** (change against `probe-start`):
+>
+>   | Set | `probe-start` | 2·10⁻⁵ | 10⁻⁴ |
+>   |---|---|---|---|
+>   | Time block | 1.038 | 1.041 (+0.3 %) | 1.313 (+27 %) |
+>   | Variable-cell bulk | 1.537 | 1.446 (−5.9 %) | 1.641 (+6.8 %) |
+>   | F-doped Li | 27.3 | 24.4 (−10.6 %) | 27.7 (+1.3 %) |
+>   | Li metal | 16.2 | 16.8 (+3.6 %) | 19.9 (+23 %) |
+>   | Interface | 66.7 | 77.1 (+16 %) | 94.6 (+42 %) |
+>
+> - **Readings fixed in advance:** no gain on the time block at 2·10⁻⁵, with a
+>   loss above 10 % on the interface and a gain of 10.6 % on F-doped Li; 10⁻⁴
+>   makes the good start worse. `probe-start` repeats run `6bf27e2b` within
+>   2·10⁻⁵ eV/Å.
+> - **Why this is not evidence about full fine-tuning.** At 10⁻⁴ the error on
+>   the training frames themselves rises, from 0.967 to 1.224 meV/Å, and the
+>   training loss climbs steadily from epoch 2 (4.9·10⁻⁷) to epoch 50
+>   (7.5·10⁻⁷) while the learning rate falls. The trainer minimises the force
+>   and energy loss plus ½·5·10⁻⁷·|w|² over the interaction and product weights.
+>   At the start that penalty is 6.8·10⁻³, about 14,000 times the loss of
+>   4.7·10⁻⁷. These weights lose 3, 11 and 39 % of their squared norm at 4·10⁻⁶,
+>   2·10⁻⁵ and 10⁻⁴, and 73 % in the committee's member 123. On three training
+>   frames near the start, the penalty's gradient exceeds the force loss's on
+>   96 % of them (2.8 times in norm).
+> - **Where it comes from.** 5·10⁻⁷ is MACE's default, but its default force
+>   weight is 100 and ours is 1, and a foundation model starts at an error of a
+>   few meV/Å, so the loss is tiny.
+> - **Reach.** Every arm trained in full by `mlpdft.uq_compare` has this
+>   setting: the committee and the snapshots of run `a1184679`, and the
+>   committee and snapshots of the 11 cluster nodes (`cluster-run-5`). The arms
+>   with a solved last layer do not use this trainer. The statement that a
+>   frozen body beats full fine-tuning, and the reading of run `f5e1e080` that
+>   fine-tuning makes worse features, are on hold until the same training is
+>   repeated without the penalty. That the penalty is the whole cause is an
+>   inference until then; AMSGrad's memory of the first large steps may also
+>   slow the training.
+
 > **Note 2027-01-01 (two larger learning rates from the solved probe), approved
 > by the owner.** Written before its run. Exploratory: no rule, threshold or arm
 > of the primary family changes, and no replica result has been seen.

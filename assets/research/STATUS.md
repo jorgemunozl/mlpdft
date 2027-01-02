@@ -53,6 +53,14 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
   learning rate (4·10⁻⁶) and the body's weights moved by only 0.3 %, so larger
   rates are still untested. The committee's rate (5·10⁻⁴) ruins the good start
   within two epochs.
+- **Weight penalty too strong in every full fine-tune (2027-01-01, run
+  `b34f6d86`):** larger rates from the solved probe do not help (1.041 at
+  2·10⁻⁵, 1.313 at 10⁻⁴, from 1.038), because the default weight decay
+  (5·10⁻⁷) is about 14,000 times the force loss with our force weight of 1. The
+  trainer shrinks the weights instead of fitting the forces. The committee and
+  snapshots of `a1184679` and of the 11 cluster nodes have the same setting. The
+  ranking of frozen body against full fine-tuning is on hold until a repeat
+  without the penalty.
 - **Correlation review (2026-11-21):** the estimator is correct, but none of
   the old source runs meets its assumptions.
   - Bulk at 30 Ry is a barely damped cell oscillation that starts at
