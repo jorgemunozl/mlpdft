@@ -66,6 +66,12 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
   lower on all four other sets. The committee and snapshots of `a1184679` and
   the 11 cluster nodes need the corrected recipe (`--weight-decay 0`). A frozen
   body no longer ranks above full fine-tuning.
+- **Fine-tuning from the solved probe without the penalty (2027-01-01, run
+  `ba36af4b`, one member, 1,000 labels):** 0.990 meV/Å at 2·10⁻⁵ and 0.958 at
+  10⁻⁴ on the time block, from 1.038: inside the 10 % margin, but lower on every
+  set at 10⁻⁴. The penalty is confirmed as the cause of the rising error. Every
+  training of a full model before 2027-01-01 has the flaw (committees,
+  snapshots, both random-head variants, training from random weights).
 - **Correlation review (2026-11-21):** the estimator is correct, but none of
   the old source runs meets its assumptions.
   - Bulk at 30 Ry is a barely damped cell oscillation that starts at

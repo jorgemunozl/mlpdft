@@ -9,6 +9,49 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Result 2027-01-01 (fine-tuning from the solved probe without the weight
+> penalty): the penalty explains the rising error, and a good start gives small
+> gains on every set.** Run `ba36af4b`, 1,000 labels, member 123 of seed set 1,
+> `--weight-decay 0` as the only change against run `b34f6d86`. The readings are
+> those of the note below.
+> - **Force RMSE, meV/Å,** one model per column, all on the same frames:
+>
+>   | Set | `probe-start` | 2·10⁻⁵ | 10⁻⁴ | Committee's recipe (`61915c8d`) |
+>   |---|---|---|---|---|
+>   | Time block | 1.038 | 0.990 (−5 %) | 0.958 (−8 %) | 0.986 (−5 %) |
+>   | Variable-cell bulk | 1.537 | 1.487 (−3 %) | 1.380 (−10 %) | 1.539 (0 %) |
+>   | F-doped Li | 27.3 | 27.0 (−1 %) | 25.1 (−8 %) | 13.5 (−50 %) |
+>   | Li metal | 16.2 | 15.8 (−2 %) | 14.3 (−12 %) | 8.2 (−49 %) |
+>   | Interface | 66.7 | 66.7 (0 %) | 65.1 (−2 %) | 82.2 (+23 %) |
+>
+> - **Reading of the cause:** at 10⁻⁴ the error on the training frames ends at
+>   0.886 meV/Å, below its start (0.967) and far below the value with the penalty
+>   (1.224). The penalty explains the rising error. The penalised weights keep
+>   their norm, and move by 0.2 to 1.9 % of it in the three runs without the
+>   penalty, against 72 % in the committee's member with it.
+> - **Reading of fine-tuning from the solved probe:** both rates fall between
+>   0.94 and 1.15 on the time block: no gain beyond the 10 % margin, for about six
+>   times the cost. At 10⁻⁴ the error is lower on all five sets and in every
+>   block, by 2 to 12 %, and beyond the margin on the variable-cell bulk and Li
+>   metal. No set gets worse, so there is no trade-off.
+> - **Side by side.** On the time block the frozen body and the three full
+>   fine-tunes lie between 0.96 and 1.04 meV/Å. Away from bulk LiF the recipe
+>   matters more: the committee's recipe has half the error on F-doped Li and Li
+>   metal and 23 % more on the interface. With one seed, recipe and chance are
+>   not separated.
+> - **Scope of the flaw.** A force weight of 1 with a decay of 5·10⁻⁷ was used in
+>   every training of a full model: the committees (`baseline-1000-s1`,
+>   `e860bd4b`, `a1184679`), the snapshots (`baseline-1000-s1`, `a1184679`,
+>   `ea7fedf3`), both variants with random heads (`followup-1000-s1`,
+>   `forcefirst-1000-s1`) and the training from random weights (`cb0b600c`,
+>   `1948e906`, `0613739a`), whose failed convergence control may be a
+>   consequence. Everything computed from them is open again, including the
+>   300 K evaluation `063fa306` and the solved committee `f5e1e080`. Heads on the
+>   frozen body are not affected: MACE applies no decay to the readouts.
+> - **Left over.** The loss still jumps on the first optimiser steps at every
+>   rate (2,400-fold at 10⁻⁴), and again near step 425 at 10⁻⁴ with and without
+>   the penalty. It recovers each time.
+
 > **Result 2027-01-01 (the committee's recipe without the weight penalty): the
 > penalty doubled the committee's error.** Run `61915c8d`, 1,000 labels, member
 > 123 of seed set 1, `--weight-decay 0` as the only change. The readings are
