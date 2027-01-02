@@ -9,6 +9,40 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Result 2027-01-01 (the committee's recipe without the weight penalty): the
+> penalty doubled the committee's error.** Run `61915c8d`, 1,000 labels, member
+> 123 of seed set 1, `--weight-decay 0` as the only change. The readings are
+> those of the note below; its two runs from the solved probe are reported
+> separately.
+> - **Force RMSE, meV/Å.** One model per column. `probe-start` is the frozen
+>   body with its last layer solved on the same frames.
+>
+>   | Set | With the penalty | Without | Change | `probe-start` | Without, against it |
+>   |---|---|---|---|---|---|
+>   | Time block | 1.97 | 0.99 | −50 % | 1.04 | −5 % |
+>   | Variable-cell bulk | 2.50 | 1.54 | −39 % | 1.54 | 0 % |
+>   | F-doped Li | 27.0 | 13.5 | −50 % | 27.3 | −50 % |
+>   | Li metal | 14.2 | 8.2 | −42 % | 16.2 | −49 % |
+>   | Interface | 90.2 | 82.2 | −9 % | 66.7 | +23 % |
+>
+>   The member without the penalty is better than the one with it in all four
+>   blocks of every set. The 95 % block-bootstrap interval of the time-block
+>   change is −52 to −48 %.
+> - **Reading fixed in advance:** 0.99 is below 1.77, so the penalty harmed the
+>   committee. The committee and snapshots of `a1184679`, and the cluster nodes
+>   of `cluster-run-5`, need the corrected recipe.
+> - **Consequence.** The ranking of a frozen body above full fine-tuning does
+>   not hold: with this one member the two are close on bulk LiF, fine-tuning
+>   has half the error on F-doped Li and Li metal, and the frozen body is better
+>   on the interface. Uncertainty results of the committee and the snapshots
+>   are open again as well.
+> - **Checks.** The member's frames are byte for byte those of `a1184679`, and
+>   the first validation error repeats (7.17 meV/Å). The penalised weights keep
+>   their norm within 0.5 % (they lost 73 % before), and the training loss now
+>   falls until the last epoch (4.0·10⁻⁷, 1.7·10⁻⁶ before).
+> - **Limit.** One member, one seed, one label count. The loss still jumps in the
+>   first four epochs at this learning rate.
+
 > **Note 2027-01-01 (full fine-tuning without the weight penalty), approved by
 > the owner.** Written before its runs. Exploratory: no rule, threshold or arm of
 > the primary family changes, and no replica result has been seen.

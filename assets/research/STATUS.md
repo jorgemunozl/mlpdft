@@ -61,6 +61,11 @@ decision is taken or a gate changes; leave history to the ADRs and run folders.
   snapshots of `a1184679` and of the 11 cluster nodes have the same setting. The
   ranking of frozen body against full fine-tuning is on hold until a repeat
   without the penalty.
+- **Committee recipe without the penalty (2027-01-01, run `61915c8d`, one
+  member, 1,000 labels):** 0.99 meV/Å on the time block instead of 1.97, and
+  lower on all four other sets. The committee and snapshots of `a1184679` and
+  the 11 cluster nodes need the corrected recipe (`--weight-decay 0`). A frozen
+  body no longer ranks above full fine-tuning.
 - **Correlation review (2026-11-21):** the estimator is correct, but none of
   the old source runs meets its assumptions.
   - Bulk at 30 Ry is a barely damped cell oscillation that starts at
