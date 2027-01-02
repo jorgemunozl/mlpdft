@@ -9,6 +9,44 @@ superseded_by: —
 
 # ADR-0009: Fix the decision rules of design C before any result
 
+> **Note 2027-01-01 (full fine-tuning without the weight penalty), approved by
+> the owner.** Written before its runs. Exploratory: no rule, threshold or arm of
+> the primary family changes, and no replica result has been seen.
+> - **Why.** The result below finds that the default weight decay (5·10⁻⁷)
+>   outweighs the force loss in every full fine-tune of this study. Whether that
+>   is why the fine-tuned models are worse than the frozen body is an inference
+>   until the same training is repeated without it.
+> - **Recipe.** Member 123 of run `a1184679` on its own frames, 51 epochs, with
+>   `--weight-decay 0` as the only change, three times:
+>   - `committee`, one member: the committee's own recipe, from the foundation
+>     model at 5·10⁻⁴ (reference-energy shift −3.08096);
+>   - `probe-finetuned-2e-5` and `probe-finetuned-1e-4`: the recipe of run
+>     `b34f6d86`, from the solved probe.
+> - **Checks.** The member's frames are those of `a1184679`, and the first
+>   validation errors repeat the earlier runs (7.17 and 0.96 meV/Å).
+> - **Reading of the cause, fixed now.** The penalty explains the rising error
+>   if the 10⁻⁴ run ends with a training force RMSE below its start (0.967
+>   meV/Å; 1.224 with the penalty). If it still ends above, the explanation is
+>   wrong or incomplete.
+> - **Reading of the committee's recipe, fixed now,** from the time-block force
+>   RMSE of the member (1.97 meV/Å with the penalty):
+>   - at most 1.77 (10 % better): the penalty harmed the committee. The cluster
+>     nodes and the committee and snapshots of `a1184679` need the corrected
+>     recipe;
+>   - above 1.77: the penalty is not the main reason for the committee's error.
+>     The learning rate and AMSGrad are examined before any node is trained.
+> - **Reading of fine-tuning from the solved probe, fixed now,** from the
+>   time-block force RMSE of each rate (1.038 meV/Å at the start): below 0.94 at
+>   either rate, a full fine-tune beats the frozen body and the paper cannot rank
+>   the frozen body above it; 0.94 to 1.15 at both, no gain for about six times
+>   the cost; above 1.15 at a rate, that rate makes the good start worse. The
+>   other four sets are read against `probe-start`, within 10 % counting as
+>   equal, and a gain on the time block with a loss above 10 % elsewhere is a
+>   trade-off.
+> - **Limits, stated in advance.** One member, one seed, one label count; a gain
+>   needs a second seed. The learning rate of the committee's recipe was chosen
+>   with the penalty on and is not tuned again here.
+
 > **Result 2027-01-01 (two larger learning rates from the solved probe): no
 > gain, and the reason is a flaw in the training set-up: the weight penalty
 > outweighs the force loss.** Run `b34f6d86`, 1,000 labels, member 123 of seed

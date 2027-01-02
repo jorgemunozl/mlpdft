@@ -916,6 +916,16 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--weight-decay",
+        type=float,
+        default=5e-7,
+        help=(
+            "L2 penalty of MACE's optimiser on the interaction and product weights "
+            "(default: 5e-7, MACE's). With a force weight of 1 that default outweighs "
+            "the loss of a model with meV/A errors (ADR-0009, result of 2027-01-01)"
+        ),
+    )
+    parser.add_argument(
         "--seeds",
         default=",".join(map(str, DEFAULT_SEEDS)),
         help=(
@@ -1542,6 +1552,7 @@ def _make_hyperparams(
         "num_radial_basis": 8,
         "lora": False,
         "ema": False,
+        "weight_decay": getattr(args, "weight_decay", 5e-7),
         "lr": lr
         if lr is not None
         else (args.learning_rate if args.learning_rate is not None else 5e-4),
@@ -1720,6 +1731,7 @@ def _run_training(
     print(
         f"[uq_compare] {run_name}: forces_weight={force_weight:g}, "
         f"energy_weight={energy_weight:g}, lr={learning_rate:g}, "
+        f"weight_decay={getattr(options, 'weight_decay', 5e-7):g}, "
         f"patience={patience}, epochs={budget}, dtype={options.dtype}, "
         f"validation={'end' if end_only else 'every epoch'} (eval_interval={eval_interval})"
         + (", from scratch (no foundation weights)" if scratch else "")
@@ -1844,6 +1856,7 @@ def _run_training(
                 else None,
                 "forces_weight": hyperparams.forces_weight,
                 "energy_weight": hyperparams.energy_weight,
+                "weight_decay": hyperparams.weight_decay,
                 "patience": hyperparams.patience,
                 "warm_start_readout": bool(warm_start_readout),
                 "reinit_readout": bool(reinit_readout),
@@ -3665,6 +3678,7 @@ def main() -> None:
         "scratch_epochs": options.scratch_epochs,
         "scratch_lr": options.scratch_lr,
         "first_member_only": options.first_member_only,
+        "weight_decay": options.weight_decay,
         "reference_energy_shift_eV_per_atom": options.reference_energy_shift,
         "rule3_controls": controls or None,
         "mhc_epochs": mhc_epochs,

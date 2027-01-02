@@ -75,6 +75,19 @@ class SeedCheckTests(unittest.TestCase):
             self.assertTrue(uc.parse_args().first_member_only)
 
 
+class WeightDecayOptionTests(unittest.TestCase):
+    def test_the_option_reaches_the_optimiser_and_keeps_maces_default(self):
+        for given, expected in (([], 5e-7), (["--weight-decay", "0"], 0.0)):
+            with patch.object(sys, "argv", ["uq_compare", *given]):
+                options = uc.parse_args()
+            hp = uc._make_hyperparams(options, Path("a"), Path("b"))
+            self.assertEqual(hp.weight_decay, expected)
+            args = argparse.Namespace()
+            config = argparse.Namespace(hyperparams=hp, model=argparse.Namespace(path="m"), dtype="float32", device="cpu")
+            uc._configure_run(args, config, "run", Path("run"), Path("a"), Path("b"), Path("c"), 1, 51)
+            self.assertEqual(args.weight_decay, expected)
+
+
 class FirstMemberTrainingTests(unittest.TestCase):
     """The control's member is the full committee's first: same draw, name, seed and recipe."""
 
